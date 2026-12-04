@@ -29,11 +29,13 @@ test("rounded corners leave the outer control vertex off the mask outline", () =
 test('unselected curves use solid cubic paths at screen size and pixel density',()=>{
     const source=fs.readFileSync(new URL('../web/xzg_points_editor.js',import.meta.url),'utf8');
     const code=source.slice(source.indexOf('        const syncBrushOverlaySize ='),source.indexOf('        // 开关关闭时的提示遮罩'));
-    let zoom=1, previewZoom=1;const paths=[], dashes=[], squares=[];
+    let zoom=1, previewZoom=1;const paths=[], dashes=[], squares=[], circles=[], lineWidths=[];
     const painter=new Proxy({}, {get:(obj,key)=>obj[key] || ((...args)=>{
         if(key==='bezierCurveTo')paths.push(args);
         if(key==='setLineDash')dashes.push(args[0].length);
         if(key==='fillRect')squares.push(args[2]);
+        if(key==='arc')circles.push(args[2]);
+        if(key==='stroke'||key==='strokeRect')lineWidths.push(obj.lineWidth);
     })});
     const overlay={width:0,height:0,clientWidth:200,getBoundingClientRect:()=>({left:0,top:0,width:200*zoom,height:100*zoom}),getContext:()=>painter};
     const curve=[{x:.1,y:.1,in:{x:.1,y:.1},out:{x:.3,y:.1}},{x:.8,y:.8,in:{x:.6,y:.8},out:{x:.8,y:.8}}];
@@ -46,8 +48,13 @@ test('unselected curves use solid cubic paths at screen size and pixel density',
     ctx.window.devicePixelRatio=1;ctx.draw();assert.equal(overlay.width,400);
     assert.ok(dashes.every(length => length === 0));
     zoom=1; state.shapeSelected=true;
-    ctx.draw(); assert.equal(squares.at(-1),5);
+    ctx.draw(); assert.equal(squares.at(-1),10);
+    assert.equal(circles.at(-1),4);
     previewZoom=3;
-    ctx.draw(); assert.equal(squares.at(-1),15);
+    ctx.draw(); assert.equal(squares.at(-1),10);
     assert.equal(overlay.width,200);
+    zoom=4;
+    ctx.draw(); assert.equal(squares.at(-1),10);
+    assert.equal(circles.at(-1),4);
+    assert.ok(lineWidths.length > 0 && lineWidths.every(width => width === 1));
 });

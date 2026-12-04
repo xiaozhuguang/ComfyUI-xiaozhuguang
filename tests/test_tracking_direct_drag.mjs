@@ -20,11 +20,11 @@ function harness(manual,frame=5) {
     const start=source.indexOf("        canvasWrapper.addEventListener('pointerdown'",source.indexOf('// ---- 框选交互 ----'));
     const events=source.slice(start,source.indexOf("        canvasWrapper.addEventListener('contextmenu'",start));
     const controls=source.slice(source.indexOf('        const curveCornerGuide ='),source.indexOf('        const drawActiveOverlay ='));
-    const cubic=source.slice(source.indexOf('        const cubicPoint ='),source.indexOf('        // 命中范围'));
-    const saveCurve=source.slice(source.indexOf('        const saveCurve ='),source.indexOf('        const cancelCurve ='));
-    vm.runInContext(helpers+cubic+controls+target+saveCurve+events+"\nglobalThis.visible = visibleTrackRegions;",ctx);
+    const cubic=source.slice(source.indexOf('        const isCurveCorner ='),source.indexOf('        // 命中范围'));
+    const saveCurve=source.slice(source.indexOf('        const importedAnchorTangent ='),source.indexOf('        const cancelCurve ='));
+    vm.runInContext(helpers+cubic+controls+target+saveCurve+events+"\nglobalThis.visible = visibleTrackRegions;globalThis.controls = curveControls;globalThis.upgrade = upgradeImportedCurve;",ctx);
     const event=(x,y)=>({x,y,button:0,pointerId:1,altKey:false});
-    return {state,handlers,event,visible:ctx.visible,writes:()=>writes};
+    return {state,handlers,event,visible:ctx.visible,controls:ctx.controls,upgrade:ctx.upgrade,writes:()=>writes};
 }
 
 test('blank clicks do not start a draft over a tracked or interpolated curve', () => {
@@ -72,6 +72,99 @@ test('curve anchor hit area wins near the point and the outline margin blocks wh
     assert.equal(h.state.curveDrag.kind, 'whole');
 });
 
+test('imported curve handles use outward screen-space normals with either winding', () => {
+    const outline = [[.12,.13],[.35,.21],[.718,.338],[.75,.64],[.16,.65]];
+    const bounds = {width:1400,height:720};
+    const h = harness({1:{}});
+    const makeCurve = points => points.map(([x,y],i) => {
+        const [px,py] = points[(i + points.length - 1) % points.length];
+        const [nx,ny] = points[(i + 1) % points.length];
+        return {x,y,in:{x:(2*x+px)/3,y:(2*y+py)/3},out:{x:(2*x+nx)/3,y:(2*y+ny)/3}};
+    });
+    const curve = makeCurve(outline);
+    const reverse = makeCurve(outline.slice().reverse());
+    const {handles, anchors} = h.controls(curve,bounds,1);
+    const reversed = h.controls(reverse,bounds,1).handles;
+    const [tx,ty] = [(.718-.35)*bounds.width,(.338-.21)*bounds.height];
+    const drawn = [(handles[1].x-anchors[1].x)*bounds.width,(handles[1].y-anchors[1].y)*bounds.height];
+    assert.ok(Math.abs(drawn[0]*tx+drawn[1]*ty)<1e-8);
+    assert.ok(handles[1].uy<0);
+    assert.ok(Math.abs(handles[1].ux-reversed[3].ux)<1e-9);
+    assert.ok(Math.abs(handles[1].uy-reversed[3].uy)<1e-9);
+});
+
+test('imported curves show their true Bézier anchor instead of the corner guide intersection', () => {
+    const curve = [
+        {x:0,y:0,in:{x:0,y:0},out:{x:.55,y:0}},
+        {x:1,y:1,in:{x:1,y:.45},out:{x:1,y:1.55}},
+        {x:0,y:2,in:{x:.55,y:2},out:{x:0,y:2}},
+    ];
+    const h = harness({1:{}});
+    const bounds = {width:800,height:600};
+    const legacy = h.controls(curve,bounds,1);
+    assert.ok(legacy.anchors[1].x > curve[1].x);
+    h.state.autoTracking = {external_tracks:{1:true}};
+    const imported = h.controls(curve,bounds,1);
+    assert.equal(imported.guides[1],null);
+    assert.equal(imported.anchors[1],curve[1]);
+    assert.equal(imported.handles[1].y,curve[1].y);
+});
+
+test('moving a curve anchor preserves both Bézier and visible handle directions', () => {
+    const curve = [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
+        x, y, in:{x:x-.03,y}, out:{x:x+.04,y}, roundness:.25, auto:true,
+    }));
+    const h = harness({1:{5:[{curve,poly:curve.map(({x,y})=>[x,y])}]}});
+    const bounds = {width:1000,height:1000};
+    const directions = () => h.controls(curve,bounds,1).handles.map(({ux,uy})=>[ux,uy]);
+    const before = directions();
+    h.handlers.pointerdown(h.event(.2,.2));
+    assert.equal(h.state.curveDrag.kind,'anchor');
+    h.handlers.pointermove(h.event(.28,.35));
+    h.handlers.pointerup(h.event(.28,.35));
+    assert.ok(Math.abs(curve[0].x-.28)<1e-9 && Math.abs(curve[0].y-.35)<1e-9);
+    assert.ok(Math.abs(curve[0].in.x-curve[0].x+.03)<1e-9);
+    assert.ok(Math.abs(curve[0].out.x-curve[0].x-.04)<1e-9);
+    assert.equal(curve[0].in.y,curve[0].y);
+    assert.equal(curve[0].out.y,curve[0].y);
+    directions().forEach(([x,y],i)=>{
+        assert.ok(Math.abs(x-before[i][0])<1e-9 && Math.abs(y-before[i][1])<1e-9);
+    });
+});
+
+test('upgrading an imported curve uses the same local tangent as handle dragging', () => {
+    const curve = [[.1,.2],[.2,.2],[.8,.5],[.1,.7]].map(([x,y])=>({x,y,in:{x,y},out:{x,y}}));
+    const node = curve[1];
+    const angle = Math.atan2(.3,.6) / 2;
+    const ux = Math.cos(angle), uy = Math.sin(angle);
+    node.in = {x:node.x-ux*.1/3,y:node.y-uy*.1/3};
+    node.out = {x:node.x+ux*.1/3,y:node.y+uy*.1/3};
+    const region = {curve};
+    const h = harness({1:{}});
+    assert.equal(h.upgrade(region),true);
+    assert.ok(Math.abs(Math.hypot(node.in.x-node.x,node.in.y-node.y)-.1/3)<1e-9);
+    assert.ok(Math.abs(Math.hypot(node.out.x-node.x,node.out.y-node.y)-Math.hypot(.6,.3)/3)<1e-9);
+    assert.ok(Math.abs((node.out.x-node.x)*.3-(node.out.y-node.y)*.7)<1e-9);
+    assert.equal(h.upgrade(region),false);
+    assert.deepEqual(curve[0].in,{x:.1,y:.2});
+});
+
+test('import limits oversized handles before drawing and refreshes the output polygon', () => {
+    const h = harness({});
+    const curve = [[.2,.2],[.3,.2],[.3,.8],[.2,.8]].map(([x,y]) => ({
+        x, y, in:{x,y}, out:{x,y}, auto:false,
+    }));
+    curve[0].out = {x:.45,y:.24};
+    curve[1].in = {x:.05,y:.16};
+    const region = {curve, poly:[]};
+    assert.equal(h.upgrade(region, {width:1920,height:1080}), true);
+    assert.ok(curve[0].out.x <= .2 + .1/3 + 1e-9);
+    assert.ok(curve[1].in.x >= .3 - .1/3 - 1e-9);
+    assert.equal(region.poly.length, 4);
+    assert.equal(curve[0].x, .2);
+    assert.equal(curve[1].x, .3);
+});
+
 test('curve tool can draw and close a new outline over a rectangle', () => {
     const rect = {x1:.1,y1:.1,x2:.8,y2:.8};
     const h = harness({1:{5:[rect]}});
@@ -88,7 +181,7 @@ test('curve tool can draw and close a new outline over a rectangle', () => {
     assert.equal(h.state.manualKeyframes[1][5][0].curve.length, 3);
 });
 
-test('curve bounds edges resize one axis and corners resize both axes', () => {
+test('curve bounds midpoints resize one axis and corners resize both axes', () => {
     const makeCurve = () => [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
         x, y, in:{x,y}, out:{x,y}, auto:false,
     }));
@@ -108,6 +201,25 @@ test('curve bounds edges resize one axis and corners resize both axes', () => {
             assert.ok(Math.abs(curve[2].x - .6) < .002);
             assert.equal(curve[0].y, .2);
             assert.equal(curve[2].y, .6);
+        }
+    }
+});
+
+test('dragging between curve bounds controls moves the whole outline', () => {
+    for (const [x,y] of [[.188,.3],[.3,.188]]) {
+        const curve = [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
+            x,y,in:{x,y},out:{x,y},auto:false,
+        }));
+        const region = {curve,poly:curve.map(({x,y})=>[x,y])};
+        const h = harness({1:{0:[region]}});
+        h.handlers.pointerdown(h.event(x,y));
+        assert.equal(h.state.curveDrag.kind,'whole');
+        h.handlers.pointermove(h.event(x+.05,y-.04));
+        h.handlers.pointerup(h.event(x+.05,y-.04));
+        const moved = h.state.manualKeyframes[1][5][0].curve;
+        for (let i=0; i<curve.length; i++) {
+            assert.ok(Math.abs(moved[i].x-curve[i].x-.05)<1e-9);
+            assert.ok(Math.abs(moved[i].y-curve[i].y+.04)<1e-9);
         }
     }
 });
@@ -144,6 +256,26 @@ test('dragging a dashed curve preserves editable handles and the original keyfra
     assert.ok(Math.abs(result.curve[0].x-.2)<1e-9);
     assert.ok(Math.abs(result.curve[0].in.x-.18)<1e-9);
     assert.equal(JSON.stringify(curve),snapshot);assert.equal(h.writes(),1);
+});
+
+test('moving a whole curve keeps the intervening frames in pure translation', () => {
+    const curve = [[.1,.1],[.38,.13],[.29,.37],[.14,.31]].map(([x,y]) => ({
+        x, y, in:{x:x-.02,y}, out:{x:x+.02,y}, auto:false,
+    }));
+    const copy = structuredClone(curve);
+    const region = anchors => ({curve:anchors,poly:anchors.map(({x,y})=>[x,y])});
+    const h = harness({1:{0:[region(curve)],10:[region(copy)]}},10);
+    h.handlers.pointerdown(h.event(.24,.21));
+    assert.equal(h.state.curveDrag.kind,'whole');
+    h.handlers.pointermove(h.event(.69,.54));
+    h.handlers.pointerup(h.event(.69,.54));
+    const middle = h.visible(1,5)[0].curve;
+    for (let i=0; i<curve.length; i++) {
+        for (const [base, moved] of [[curve[i],middle[i]],[curve[i].in,middle[i].in],[curve[i].out,middle[i].out]]) {
+            assert.ok(Math.abs(moved.x-base.x-.225)<1e-9);
+            assert.ok(Math.abs(moved.y-base.y-.165)<1e-9);
+        }
+    }
 });
 
 test('clicking away from a dashed outline does not promote it',()=>{
@@ -222,42 +354,50 @@ test('dragging a rectangle blends both sides without removing automatic results 
     assert.equal(frames[4].manual_transition, true);
 });
 
-test('dragging on another frame edits the locked rectangle until unlocked', () => {
-    const locked = {x1:.1,y1:.1,x2:.4,y2:.4};
+test('global rectangle resize changes all sizes without adding a keyframe', () => {
+    const first = {x1:.1,y1:.1,x2:.4,y2:.4};
     const current = {x1:.5,y1:.5,x2:.8,y2:.8};
-    const track = {0:[locked],5:[current]};
-    const h = harness({1:track});
-    h.state.lockedKeyframe = {track, frame:0};
+    const track = {0:[first],8:[current]};
+    const other = {x1:.2,y1:.2,x2:.4,y2:.4};
+    const h = harness({1:track,2:{5:[other]}});
+    h.state.globalEdit = true;
     h.state.srcKey = 'video';
-    const tracked = {x1:.12,y1:.12,x2:.42,y2:.42};
-    h.state.autoTracking = {video_id:'video', tracks:{1:{1:tracked}}};
-    h.handlers.pointerdown(h.event(.25,.25));
-    h.handlers.pointermove(h.event(.35,.35));
-    h.handlers.pointerup(h.event(.35,.35));
-    assert.ok(Math.abs(locked.x1-.2) < 1e-9);
+    const tracked = {x1:.2,y1:.2,x2:.5,y2:.5};
+    h.state.autoTracking = {video_id:'video', tracks:{1:{5:tracked}}};
+    h.handlers.pointerdown(h.event(.5,.5));
+    h.handlers.pointermove(h.event(.65,.65));
+    h.handlers.pointerup(h.event(.65,.65));
+    assert.ok(Math.abs(first.x2-.55) < 1e-9);
     assert.equal(current.x1, .5);
-    assert.equal(tracked.x1, .12);
-    assert.equal(h.state.frameIdx, 5);
+    assert.ok(Math.abs(current.x2-.95) < 1e-9);
+    assert.ok(Math.abs(tracked.x2-.65) < 1e-9);
+    assert.equal(other.x2, .4);
+    assert.deepEqual(Object.keys(track), ['0', '8']);
     assert.equal(h.writes(), 1);
 
-    h.state.lockedKeyframe = null;
-    h.handlers.pointerdown(h.event(.65,.65));
-    h.handlers.pointermove(h.event(.7,.7));
-    h.handlers.pointerup(h.event(.7,.7));
-    assert.ok(Math.abs(current.x1-.55) < 1e-9);
+    h.state.globalEdit = false;
+    h.handlers.pointerdown(h.event(.4,.4));
+    h.handlers.pointermove(h.event(.45,.45));
+    h.handlers.pointerup(h.event(.45,.45));
+    assert.ok(track[5]?.length);
+    assert.equal(first.x1, .1);
 });
 
-test('dragging a locked curve writes its polygon back to the locked keyframe', () => {
+test('global curve anchor drag changes corresponding anchors without adding a keyframe', () => {
     const curve = [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
         x,y,in:{x,y},out:{x,y},roundness:0,auto:false,
     }));
-    const track = {0:[{curve, poly:curve.map(({x,y}) => [x,y])}]};
+    const region = {curve, poly:curve.map(({x,y}) => [x,y])};
+    const later = structuredClone(region);
+    const track = {0:[region],10:[later]};
     const h = harness({1:track});
-    h.state.lockedKeyframe = {track, frame:0};
-    h.handlers.pointerdown(h.event(.4,.4));
-    h.handlers.pointermove(h.event(.5,.5));
-    h.handlers.pointerup(h.event(.5,.5));
+    h.state.globalEdit = true;
+    h.handlers.pointerdown(h.event(.2,.2));
+    h.handlers.pointermove(h.event(.3,.3));
+    h.handlers.pointerup(h.event(.3,.3));
     assert.ok(Math.abs(track[0][0].poly[0][0]-.3) < 1e-9);
-    assert.deepEqual(Object.keys(track), ['0']);
+    assert.ok(Math.abs(later.poly[0][0]-.3) < 1e-9);
+    assert.equal(later.poly[1][0], .6);
+    assert.deepEqual(Object.keys(track), ['0','10']);
     assert.equal(h.writes(), 1);
 });

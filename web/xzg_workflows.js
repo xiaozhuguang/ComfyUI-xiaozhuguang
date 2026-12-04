@@ -597,6 +597,8 @@ class XZGWorkflowsManager {
     /** 自定义输入对话框，替代浏览器原生 prompt。返回输入字符串；取消 / ESC / 点遮罩返回 null */
     showInputDialog(title, defaultValue = "", opts = {}) {
         return new Promise((resolve) => {
+            // 顶部工作流标签可以在侧栏面板创建前打开输入框。
+            this.injectStyles();
             const escapeAttr = (v) => String(v == null ? "" : v)
                 .replace(/&/g, "&amp;").replace(/"/g, "&quot;")
                 .replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -1635,7 +1637,9 @@ class XZGWorkflowsManager {
     }
 
     injectStyles() {
+        if (document.getElementById("xzg-workflows-style")) return;
         const style = document.createElement("style");
+        style.id = "xzg-workflows-style";
         const css = `
             .xiaozhuguang-workflows-tab-button .side-bar-button-icon,
             [data-testid="xiaozhuguang-workflows-tab-button"] .side-bar-button-icon {

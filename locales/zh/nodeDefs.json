@@ -90,7 +90,8 @@
       "blur": { "name": "模糊" },
       "temporal_smooth_radius": { "name": "最大补漏帧数" },
       "position_smoothing_frames": { "name": "位置平滑" },
-      "scale_smoothing_frames": { "name": "缩放平滑" }
+      "scale_smoothing_frames": { "name": "缩放平滑" },
+      "contour_smoothing_radius": { "name": "轮廓平滑" }
     },
     "outputs": { "0": { "name": "遮罩" } }
   },
@@ -582,6 +583,7 @@
       "position_smoothing_frames": { "name": "位置平滑" },
       "scale_smoothing_frames": { "name": "缩放平滑" },
       "margin_percent": { "name": "边距比例（%）" },
+      "contour_smoothing_radius": { "name": "轮廓平滑" },
       "fill_color": { "name": "填充颜色" },
       "sum_mask": { "name": "遮罩求和" }
     },

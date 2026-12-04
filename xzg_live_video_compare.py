@@ -287,6 +287,7 @@ class XZGLiveVideoCompare:
         def sample(executor, noise, latent_image, sampler, sigmas, denoise_mask, callback,
                    disable_pbar, seed, latent_shapes=None):
             server = PromptServer.instance
+            client_id = getattr(server, "client_id", None)
             try:
                 latent_format = executor.class_obj.model_patcher.model.latent_format
             except Exception:
@@ -301,6 +302,7 @@ class XZGLiveVideoCompare:
             state = {
                 "previous": None,
                 "last_step_at": None,
+                "final_event": None,
                 "decoder": None,
                 "decoder_loaded": False,
                 "frames_disabled": False,
@@ -311,9 +313,8 @@ class XZGLiveVideoCompare:
             }
 
             def send(event):
-                # Read the client id at send time: it is a per-prompt global and can change.
                 try:
-                    server.send_sync("xzg_live_video_compare", event, getattr(server, "client_id", None))
+                    server.send_sync("xzg_live_video_compare", event, client_id)
                 except Exception:
                     logging.debug("Unable to send XZG preview event", exc_info=True)
 
@@ -328,7 +329,6 @@ class XZGLiveVideoCompare:
                     event["frames"] = encode_frames(pixels)
                 except Exception:
                     logging.warning("Unable to encode XZG preview frames", exc_info=True)
-                    return
                 send(event)
 
             def get_decoder():
@@ -362,6 +362,8 @@ class XZGLiveVideoCompare:
                     state["warned"] = True
                     logging.warning("XZG sampling preview frames unavailable (%s); curves only", reason)
                 state["frames_disabled"] = True
+                event["message"] = "当前采样无法生成即时预览，详情见 ComfyUI 控制台。"
+                event["message_en"] = "Live preview is unavailable for this run. See the ComfyUI console."
                 send(event)
 
             @torch.no_grad()
@@ -388,12 +390,17 @@ class XZGLiveVideoCompare:
                 state["previous"] = cpu
                 event["deltas"] = list(state["deltas"].items())
 
+                if step + 1 == total:
+                    state["final_event"] = event
+                    send(dict(event))
+                    return
+
                 if state["frames_disabled"]:
                     send(event)
                     return
                 # Never decode just to drop the result: if the encoder is still behind and the
                 # widget already shows frames, refresh the curves only for this step.
-                if state["frames_sent"] and encoder.busy() and step + 1 != total:
+                if state["frames_sent"] and encoder.busy():
                     send(event)
                     return
                 try:
@@ -427,8 +434,18 @@ class XZGLiveVideoCompare:
 
             patched = suppress_default_previews()
             try:
-                return executor(noise, latent_image, sampler, sigmas, denoise_mask, preview_callback,
-                                disable_pbar, seed, latent_shapes=latent_shapes)
+                result = executor(noise, latent_image, sampler, sigmas, denoise_mask, preview_callback,
+                                  disable_pbar, seed, latent_shapes=latent_shapes)
+                final_event = state["final_event"]
+                if final_event is not None:
+                    try:
+                        final_latent = video_latent(result, latent_shapes)
+                        final_latent = latent_format.process_in(final_latent)
+                        encoder_task(final_event, render(final_latent, False))
+                    except Exception:
+                        logging.warning("Unable to render the final XZG sampler output", exc_info=True)
+                        disable_frames(final_event, "final sampler output could not be rendered")
+                return result
             finally:
                 encoder.shutdown()
                 restore_default_previews(patched)

@@ -249,6 +249,7 @@ from .nodes.xzg_first_last_frame import XiaozhuguangFirstLastFrame
 from .nodes.xzg_duplicate_first_frame import XiaozhuguangDuplicateFirstFrame
 from .nodes.xzg_frame_extract import XiaozhuguangFrameExtract
 from .nodes.xzg_image_loader import XiaozhuguangImageLoader
+from .nodes.xzg_workflow_media_clipboard import XiaozhuguangWorkflowMediaClipboard
 from .nodes.xzg_video_loader import XiaozhuguangVideoLoader
 from .nodes import xzg_video_compare_cache
 from .nodes.xzg_video_batch_loader import XiaozhuguangVideoBatchMerge
@@ -302,6 +303,7 @@ from .nodes.xzg_mask_invert import XiaozhuguangMaskInvert
 from .nodes.xzg_image_mask_convert import XiaozhuguangImageMaskConvert
 from .nodes.xzg_yolo_mask import XiaozhuguangYoloMask
 from .nodes.xzg_mask_cleanup_repair import XiaozhuguangMaskCleanupRepair
+from .nodes.xzg_mask_block_edges import XiaozhuguangMaskBlockEdges
 from .nodes.xzg_image_size import XiaozhuguangImageSize
 from .nodes.xzg_color_match_fast import XiaozhuguangColorMatchFast
 from .nodes.xzg_color_adjust import XiaozhuguangColorAdjust
@@ -1438,6 +1440,7 @@ NODE_CLASS_MAPPINGS = {
     "XiaozhuguangDuplicateFirstFrame": XiaozhuguangDuplicateFirstFrame,
     "XiaozhuguangFrameExtract": XiaozhuguangFrameExtract,
     "XiaozhuguangImageLoader": XiaozhuguangImageLoader,
+    "XiaozhuguangWorkflowMediaClipboard": XiaozhuguangWorkflowMediaClipboard,
     "XiaozhuguangVideoLoader": _LegacyVideoLoader,
     "XiaozhuguangVideoBatchMerge": XiaozhuguangVideoBatchMerge,
     "XiaozhuguangVideoLoaderLM": _LegacyVideoLoaderLM,
@@ -1489,6 +1492,7 @@ NODE_CLASS_MAPPINGS = {
     "XiaozhuguangYoloMask": XiaozhuguangYoloMask,
     "XiaozhuguangYoloFaceMask": _LegacyYoloMask,
     "XiaozhuguangMaskCleanupRepair": XiaozhuguangMaskCleanupRepair,
+    "XiaozhuguangMaskBlockEdges": XiaozhuguangMaskBlockEdges,
     "XiaozhuguangImageSize": XiaozhuguangImageSize,
     "XiaozhuguangColorMatchFast": XiaozhuguangColorMatchFast,
     "XiaozhuguangColorAdjust": XiaozhuguangColorAdjust,
@@ -1569,6 +1573,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "XiaozhuguangYoloMask": "小珠光 YOLO 识别到遮罩",
     "XiaozhuguangYoloFaceMask": "小珠光 YOLO 识别到遮罩",
     "XiaozhuguangMaskCleanupRepair": "小珠光遮罩修复",
+    "XiaozhuguangMaskBlockEdges": "小珠光遮罩边缘方格化",
     "XiaozhuguangImageSize": "小珠光获取尺寸",
     "XiaozhuguangColorMatchFast": "小珠光颜色匹配高速版",
     "XiaozhuguangColorAdjust": "小珠光颜色调整",
@@ -1632,4 +1637,4 @@ __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
 from .xzg_live_video_compare import XZGLiveVideoCompare
 NODE_CLASS_MAPPINGS["XZGLiveVideoCompare"] = XZGLiveVideoCompare
-NODE_DISPLAY_NAME_MAPPINGS["XZGLiveVideoCompare"] = "小烛光 · 采样视频对比 · 参考KJ"
+NODE_DISPLAY_NAME_MAPPINGS["XZGLiveVideoCompare"] = "小珠光 · 采样视频对比 · 参考KJ"

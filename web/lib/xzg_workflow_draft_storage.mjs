@@ -54,8 +54,33 @@ async function initialize() {
         }
         return keys;
     };
+    // Only replace inline data that IndexedDB has already committed in full.
+    // Unrelated keys and legacy drafts still waiting for migration stay intact.
+    const committed = new Map(cache);
+    function writePhysical(key, value) {
+        try {
+            original.setItem.call(storage, key, value);
+        } catch (error) {
+            if (error.name !== "QuotaExceededError") throw error;
+            for (const draftKey of physicalKeys()) {
+                if (draftKey === key || !isWorkflowDraftKey(draftKey)) continue;
+                const inline = original.getItem.call(storage, draftKey);
+                if (inline?.length > PAYLOAD_MARKER.length && committed.get(draftKey) === inline) {
+                    original.setItem.call(storage, draftKey, PAYLOAD_MARKER);
+                }
+            }
+            try {
+                original.setItem.call(storage, key, value);
+            } catch (retryError) {
+                if (retryError.name !== "QuotaExceededError") throw retryError;
+                return false;
+            }
+        }
+        return true;
+    }
     // The frontend reads/migrates the index before extension initialization.
     // Keep metadata synchronous even before this IndexedDB mirror is hydrated.
+    const restoredMetadata = [];
     for (const [key, value] of cache) {
         if (!isDraftMetadataKey(key)) continue;
         const physical = original.getItem.call(storage, key);
@@ -64,16 +89,18 @@ async function initialize() {
             try {
                 const current = JSON.parse(physical);
                 const previous = JSON.parse(value);
-                restore = !current.order?.length && previous.order?.length > 0;
+                restore = previous.updatedAt > current.updatedAt
+                    || (!current.order?.length && previous.order?.length > 0);
             } catch {}
         }
         if (restore) {
-            original.setItem.call(storage, key, value);
+            if (!writePhysical(key, value)) continue;
             // The frontend may already have cached an empty index before
             // extensions load. Restart once after recovering legacy metadata.
             globalThis.__xzgWorkflowDraftStorageNeedsReload = true;
         }
         cache.delete(key);
+        restoredMetadata.push(key);
     }
     // Never remove the original drafts before their migration commits.
     const migrated = physicalKeys().filter(isWorkflowDraftKey);
@@ -85,25 +112,30 @@ async function initialize() {
         const transaction = db.transaction("entries", "readwrite");
         const store = transaction.objectStore("entries");
         for (const [key, value] of cache) store.put(value, key);
-        for (const key of physicalKeys().filter(isDraftMetadataKey)) store.delete(key);
+        for (const key of restoredMetadata) store.delete(key);
         transaction.oncomplete = resolve;
         transaction.onabort = () => reject(transaction.error);
         transaction.onerror = () => reject(transaction.error);
     });
-    const mirrorPayload = (key, value) => {
+    for (const [key, value] of cache) committed.set(key, value);
+    const mirrorPayload = (key, value, inline = false) => {
         // Startup orphan cleanup runs before extensions load. Keep a physical
         // key so it does not prune IndexedDB-backed drafts from its index.
         if (value === null) original.removeItem.call(storage, key);
-        else {
+        else if (inline && value.length <= INLINE_LIMIT) {
             try {
-                original.setItem.call(storage, key, value.length <= INLINE_LIMIT ? value : PAYLOAD_MARKER);
+                original.setItem.call(storage, key, value);
             } catch (error) {
                 if (error.name !== "QuotaExceededError") throw error;
-                original.setItem.call(storage, key, PAYLOAD_MARKER);
+                writePhysical(key, PAYLOAD_MARKER);
             }
-        }
+        } else writePhysical(key, PAYLOAD_MARKER);
     };
-    for (const [key, value] of cache) mirrorPayload(key, value);
+    for (const [key, value] of cache) {
+        if (isWorkflowDraftKey(key) && original.getItem.call(storage, key) !== PAYLOAD_MARKER) {
+            mirrorPayload(key, value, true);
+        }
+    }
 
     let pending = new Map();
     let scheduled = false;
@@ -120,6 +152,12 @@ async function initialize() {
                 if (value === null) store.delete(key);
                 else store.put(value, key);
             }
+            transaction.oncomplete = () => {
+                for (const [key, value] of changes) {
+                    if (value === null) committed.delete(key);
+                    else committed.set(key, value);
+                }
+            };
             transaction.onabort = () => {
                 failure = transaction.error || new Error("Workflow draft write aborted");
                 console.error("[XZG] Workflow draft commit failed", failure);
@@ -140,20 +178,36 @@ async function initialize() {
     const keys = () => [...new Set([...physicalKeys(), ...cache.keys()])];
     prototype.getItem = function (key) {
         key = String(key);
-        if (this === storage && isWorkflowDraftKey(key)) return cache.get(key) ?? null;
+        if (this === storage) {
+            if (cache.has(key)) return cache.get(key);
+            if (isWorkflowDraftKey(key)) return null;
+        }
         return original.getItem.call(this, key);
     };
     prototype.setItem = function (key, value) {
         key = String(key);
         value = String(value);
-        if (this !== storage || !isWorkflowDraftKey(key)) return original.setItem.call(this, key, value);
+        if (this !== storage) return original.setItem.call(this, key, value);
+        if (isDraftMetadataKey(key)) {
+            if (!writePhysical(key, value)) {
+                persist(key, value);
+                cache.set(key, value);
+            } else if (cache.has(key)) {
+                persist(key, null);
+                cache.delete(key);
+            }
+            return;
+        }
+        if (!isWorkflowDraftKey(key)) return original.setItem.call(this, key, value);
         mirrorPayload(key, value);
         persist(key, value);
         cache.set(key, value);
     };
     prototype.removeItem = function (key) {
         key = String(key);
-        if (this !== storage || !isWorkflowDraftKey(key)) return original.removeItem.call(this, key);
+        if (this !== storage || (!isWorkflowDraftKey(key) && !cache.has(key))) {
+            return original.removeItem.call(this, key);
+        }
         mirrorPayload(key, null);
         persist(key, null);
         cache.delete(key);

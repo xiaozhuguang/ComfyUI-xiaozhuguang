@@ -70,7 +70,8 @@
       "blur": { "name": "Blur" },
       "temporal_smooth_radius": { "name": "Max Missing Frames to Fill" },
       "position_smoothing_frames": { "name": "Position Smoothing" },
-      "scale_smoothing_frames": { "name": "Scale Smoothing" }
+      "scale_smoothing_frames": { "name": "Scale Smoothing" },
+      "contour_smoothing_radius": { "name": "Contour Smoothing" }
     },
     "outputs": { "0": { "name": "Masks" } }
   },
@@ -561,6 +562,7 @@
       "enable_crop": { "name": "enable crop" },
       "position_smoothing_frames": { "name": "Position Smoothing" },
       "scale_smoothing_frames": { "name": "Scale Smoothing" },
+      "contour_smoothing_radius": { "name": "Contour Smoothing" },
       "fill_color": { "name": "fill color" },
       "sum_mask": { "name": "sum mask" }
     },

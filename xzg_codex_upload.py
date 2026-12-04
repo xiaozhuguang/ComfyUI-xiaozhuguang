@@ -117,28 +117,39 @@ async def _attachments(request, target):
         data = await request.json()
         if not isinstance(data, dict):
             raise ValueError("请求格式无效")
-        token = data.get("abs_token")
-        if token:
-            if not isinstance(token, str) or data.get("kind") != "video":
-                raise ValueError("视频文件令牌无效")
-            saved = _lookup_abs_token(token)
-            if not saved:
-                raise ValueError("视频文件令牌已失效，请重新执行保存节点")
-            path = Path(saved)
-            if path.suffix.lower() not in _media_extensions["video"] or not path.is_file():
-                raise ValueError("保存的视频文件不存在或格式不支持")
-            paths = [str(path.resolve())]
-        else:
-            paths = resolve_media_files(data.get("filenames"), data.get("kind"))
+        groups = data.get("groups", [data])
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("请选择图片或视频")
+        paths = {}
+        for group in groups:
+            if not isinstance(group, dict):
+                raise ValueError("请求格式无效")
+            for path in _resolve_clipboard_group(group):
+                paths[path] = None
     except (ValueError, OSError) as error:
         return web.json_response({"error": str(error)}, status=400)
     if _upload_lock.locked():
         return web.json_response({"error": "正在复制文件，请等待当前操作完成"}, status=409)
     async with _upload_lock:
         try:
-            result = await asyncio.to_thread(add_codex_attachments, paths, target)
+            result = await asyncio.to_thread(add_codex_attachments, list(paths), target)
         except subprocess.TimeoutExpired:
             return web.json_response({"error": "复制超时，请稍后重试"}, status=504)
         except (RuntimeError, OSError) as error:
             return web.json_response({"error": str(error)}, status=502)
     return web.json_response(result)
+
+
+def _resolve_clipboard_group(group):
+    token = group.get("abs_token")
+    if not token:
+        return resolve_media_files(group.get("filenames"), group.get("kind"))
+    if not isinstance(token, str) or group.get("kind") != "video":
+        raise ValueError("视频文件令牌无效")
+    saved = _lookup_abs_token(token)
+    if not saved:
+        raise ValueError("视频文件令牌已失效，请重新执行保存节点")
+    path = Path(saved)
+    if path.suffix.lower() not in _media_extensions["video"] or not path.is_file():
+        raise ValueError("保存的视频文件不存在或格式不支持")
+    return [str(path.resolve())]

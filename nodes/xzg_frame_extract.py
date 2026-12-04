@@ -10,6 +10,7 @@ class XiaozhuguangFrameExtract:
     前补帧 N：裁剪掉最前面的 N 张图像
     原始帧数 M：踢掉前补帧后，从第 N+1 张起获取 M 张图像
     支持仅图像、仅遮罩、或两者同时输入
+    未输入遮罩时，MASK 输出为空。
     """
 
     @classmethod
@@ -42,22 +43,21 @@ class XiaozhuguangFrameExtract:
 
         if not has_image and not has_mask:
             empty = torch.zeros(1, 1, 1, 3, dtype=torch.float32)
-            empty_mask = torch.zeros(1, 1, 1, dtype=torch.float32)
-            return (empty, empty_mask, None)
+            return (empty, None, None)
+
+        if has_mask and mask.dim() == 2:
+            mask = mask.unsqueeze(0)
 
         if has_image:
             batch_count = image.shape[0]
             img_h, img_w = image.shape[1], image.shape[2]
         else:
-            mask_in = mask.clone()
-            if mask_in.dim() == 2:
-                mask_in = mask_in.unsqueeze(0)
-            batch_count = mask_in.shape[0]
-            img_h, img_w = mask_in.shape[1], mask_in.shape[2]
+            batch_count = mask.shape[0]
+            img_h, img_w = mask.shape[1], mask.shape[2]
 
         if batch_count == 0:
             empty = torch.zeros(1, max(img_h, 1), max(img_w, 1), 3, dtype=image.dtype if has_image else torch.float32)
-            empty_mask = torch.zeros(1, max(img_h, 1), max(img_w, 1), dtype=torch.float32)
+            empty_mask = torch.zeros(1, max(img_h, 1), max(img_w, 1), dtype=torch.float32) if has_mask else None
             return (empty, empty_mask, None)
 
         start = front_fill
@@ -65,7 +65,7 @@ class XiaozhuguangFrameExtract:
 
         if count <= 0 or start >= batch_count:
             empty = torch.zeros(1, img_h, img_w, 3, dtype=image.dtype if has_image else torch.float32)
-            empty_mask = torch.zeros(1, img_h, img_w, dtype=torch.float32)
+            empty_mask = torch.zeros(1, img_h, img_w, dtype=torch.float32) if has_mask else None
             return (empty, empty_mask, None)
 
         if start < 0:
@@ -77,29 +77,25 @@ class XiaozhuguangFrameExtract:
 
         if end <= start:
             empty = torch.zeros(1, img_h, img_w, 3, dtype=image.dtype if has_image else torch.float32)
-            empty_mask = torch.zeros(1, img_h, img_w, dtype=torch.float32)
+            empty_mask = torch.zeros(1, img_h, img_w, dtype=torch.float32) if has_mask else None
             return (empty, empty_mask, None)
 
         out_image = None
         if has_image:
-            out_image = image[start:end].clone()
+            # 裁帧沿用输入张量的存储，避免复制整个图像批次。
+            out_image = image[start:end]
         else:
             out_image = torch.zeros(end - start, img_h, img_w, 3, dtype=torch.float32)
 
         out_mask = None
         if has_mask:
-            mask_in = mask.clone()
-            if mask_in.dim() == 2:
-                mask_in = mask_in.unsqueeze(0)
-            mask_batch = mask_in.shape[0]
+            mask_batch = mask.shape[0]
             m_start = min(start, mask_batch)
             m_end = min(end, mask_batch)
             if m_start >= m_end:
-                out_mask = torch.zeros(1, mask_in.shape[1], mask_in.shape[2], dtype=mask_in.dtype)
+                out_mask = torch.zeros(1, mask.shape[1], mask.shape[2], dtype=mask.dtype)
             else:
-                out_mask = mask_in[m_start:m_end].clone()
-        else:
-            out_mask = torch.zeros(end - start, img_h, img_w, dtype=torch.float32)
+                out_mask = mask[m_start:m_end]
 
         audio_out = None
         if audio is not None:

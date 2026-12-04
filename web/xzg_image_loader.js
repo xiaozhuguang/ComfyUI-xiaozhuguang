@@ -1537,12 +1537,16 @@ function createImgBatchUI(node) {
     clipboardBtn.addEventListener("pointerdown", event => event.stopPropagation());
     clipboardBtn.addEventListener("mousedown", event => event.stopPropagation());
     clipboardBtn.addEventListener("dblclick", event => event.stopPropagation());
+    node._xzgClipboardImageNames = (all = false) => {
+        const names = parseNameList(getImageListWidget(node)?.value);
+        if (all) return names;
+        const selected = getSelectedNames();
+        const current = names[getIndex(node)];
+        return selected.length ? selected : current ? [current] : [];
+    };
     clipboardBtn.addEventListener("click", event => {
         event.stopPropagation();
-        const selected = getSelectedNames();
-        const names = parseNameList(getImageListWidget(node)?.value);
-        const current = names[getIndex(node)];
-        xzgCopyFiles(selected.length ? selected : current ? [current] : [], "image", clipboardBtn);
+        xzgCopyFiles(node._xzgClipboardImageNames(), "image", clipboardBtn);
     });
     const deleteBtn = mkBtn(xzgT("删除", "Delete"), xzgT("删除选中", "Delete selected"), "del");
     const clearBtn = mkBtn(xzgT("清空", "Clear"), xzgT("清空全部", "Clear all"), "clear");

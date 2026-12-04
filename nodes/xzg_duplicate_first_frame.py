@@ -51,6 +51,15 @@ class XiaozhuguangDuplicateFirstFrame:
         # 纯函数：前置输入未变则直接使用 ComfyUI 缓存，不重算
         return None
 
+    @staticmethod
+    def _pad_frames(frames, front_fill, back_fill):
+        parts = [frames]
+        if front_fill:
+            parts.insert(0, frames[:1].expand(front_fill, *frames.shape[1:]))
+        if back_fill:
+            parts.append(frames[-1:].expand(back_fill, *frames.shape[1:]))
+        return torch.cat(parts, dim=0)
+
     def execute(self, multi_fill=False, image=None, mask=None, min_frames=73, frame_rule="4N+1",
                 fps=None, audio=None, fill_position="前补帧"):
         if image is None and mask is None:
@@ -86,11 +95,7 @@ class XiaozhuguangDuplicateFirstFrame:
         # ── 图像 ──
         result = None
         if image is not None:
-            first_frame = image[0:1].clone()
-            last_frame = image[-1:].clone()
-            result = torch.cat([first_frame] * front_fill + [image], dim=0)
-            if back_fill > 0:
-                result = torch.cat([result] + [last_frame] * back_fill, dim=0)
+            result = self._pad_frames(image, front_fill, back_fill)
 
         # ── 遮罩：按与图像完全相同的补帧规则处理 ──
         mask_out = None
@@ -109,11 +114,7 @@ class XiaozhuguangDuplicateFirstFrame:
                         size=(image.shape[-3], image.shape[-2]),
                         mode="nearest",
                     ).squeeze(1)
-            m_first = mask[0:1].clone()
-            m_last = mask[-1:].clone()
-            mask_out = torch.cat([m_first] * front_fill + [mask], dim=0)
-            if back_fill > 0:
-                mask_out = torch.cat([mask_out] + [m_last] * back_fill, dim=0)
+            mask_out = self._pad_frames(mask, front_fill, back_fill)
 
         out_batch = batch_count + front_fill + back_fill
         audio_out = None

@@ -6,6 +6,8 @@ app.registerExtension({
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== "XiaozhuguangATBC") return;
         const smoothingWidgets = ["position_smoothing_frames", "scale_smoothing_frames"];
+        const defaultFillColor = nodeData.input?.optional?.fill_color?.[1]?.default ?? "#FFFFFF";
+        const needsDefaultFillColor = value => typeof value !== "string" || value.trim() === "1";
         const sync = node => {
             const mask = node.inputs?.find(input => input.name === "mask");
             if (mask) {
@@ -13,6 +15,8 @@ app.registerExtension({
                 mask.label = mask.localized_name = xzgT("遮罩", "Mask");
             }
             const widget = name => node.widgets?.find(w => w.name === name);
+            const color = widget("fill_color");
+            if (color && needsDefaultFillColor(color.value)) color.value = defaultFillColor;
             const margin = widget("margin_percent");
             if (margin && !Number.isFinite(margin.value)) margin.value = 10;
             for (const name of smoothingWidgets) {
@@ -85,6 +89,14 @@ app.registerExtension({
                         values[index] = Math.max(1, Math.min(240, Math.round(values[index] * 6)));
                     }
                 }
+                info = { ...info, widgets_values: values };
+            }
+            const colorIndex = this.widgets?.findIndex(w => w.name === "fill_color") ?? -1;
+            const savedValues = info?.widgets_values;
+            if (colorIndex >= 0 && Array.isArray(savedValues) && colorIndex < savedValues.length
+                && needsDefaultFillColor(savedValues[colorIndex])) {
+                const values = [...savedValues];
+                values[colorIndex] = defaultFillColor;
                 info = { ...info, widgets_values: values };
             }
             const result = configure?.call(this, info, ...args);

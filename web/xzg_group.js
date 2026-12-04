@@ -12,6 +12,7 @@ import { cloudLoad, cloudSave } from "./xzg_cloud_store.js";
 const XZG_GROUP_STATE_KEY = "xzg_group_state";
 // 标题配置云存储键（与节点收藏器共用：新建标题节点时的默认样式）
 const XZG_TITLE_STATE_KEY = "xzg_title_state";
+const UNPACK_SEPARATION_SETTING = "xiaozhuguang.Toggle.EnableSubgraphUnpackSeparation";
 
 const MODE_ALWAYS = 0;
 const MODE_BYPASS = 4;
@@ -146,13 +147,55 @@ const XZGGroup = {
             const nodes = [...(container.subgraph?._nodes || [])];
             const groups = self._copyGroups(container.subgraph?.extra?.xzgGroups);
             const before = new Set(this._nodes);
+            const separate = app.ui?.settings?.getSettingValue?.(UNPACK_SEPARATION_SETTING) !== false;
+            const previousGroups = new Set(separate ? this.groups : undefined);
+            const previousReroutes = new Set(separate ? this.reroutes?.values() : undefined);
+            const containerTop = separate ? self._getUnpackNodeBounds(container)[1] : 0;
+            const visualGroups = this === self._activeGraph ? self.groups : this.extra?.xzgGroups;
+            const groupBottoms = separate ? [
+                ...[...previousGroups].map(group => {
+                    const [, top, , height] = group.boundingRect ?? [...group.pos, ...group.size];
+                    return top + height;
+                }),
+                ...Object.values(visualGroups ?? {}).map(({ bounds }) => bounds && bounds.y + bounds.h),
+            ].filter(Number.isFinite) : [];
             const result = unpack.call(this, container, ...args);
-            self._restoreUnpackedGroups(this, container.id, nodes, groups, this._nodes.filter(n => !before.has(n)));
+            const newNodes = this._nodes.filter(node => !before.has(node));
+            const offsetY = separate ? self._getUnpackOffsetY(
+                newNodes, this._nodes.filter(node => before.has(node) && node !== container), containerTop, groupBottoms,
+            ) : 0;
+            if (offsetY !== 0) {
+                const newGroups = (this.groups ?? []).filter(group => !previousGroups.has(group));
+                const newReroutes = [...(this.reroutes?.values() ?? [])].filter(reroute => !previousReroutes.has(reroute));
+                for (const item of [...newNodes, ...newGroups, ...newReroutes]) {
+                    item.pos = [item.pos[0], item.pos[1] + offsetY];
+                }
+                for (const node of newNodes) node.updateArea?.();
+            }
+            self._restoreUnpackedGroups(this, container.id, nodes, groups, newNodes);
+            app.canvas?.setDirty?.(true, true);
             return result;
         };
         for (const name of ['serialize', 'asSerialisable', 'clear', 'configure', '_unpackSubgraphImpl']) {
             if (Object.prototype.hasOwnProperty.call(proto, name) && typeof proto[name] === 'function') proto[name]._xzgGroupHook = true;
         }
+    },
+
+    _getUnpackNodeBounds(node) {
+        node.updateArea?.();
+        return node.boundingRect ?? [node.pos[0], node.pos[1], node.size[0], node.size[1]];
+    },
+
+    _getUnpackOffsetY(newNodes, existingNodes, containerTop, groupBottoms) {
+        if (!newNodes.length) return 0;
+        const unpackedTop = Math.min(...newNodes.map(node => this._getUnpackNodeBounds(node)[1]));
+        const nodeBottoms = existingNodes.map(node => {
+            const [, top, , height] = this._getUnpackNodeBounds(node);
+            return top + height;
+        });
+        const existingBottom = Math.max(...nodeBottoms, ...groupBottoms);
+        const separation = 200;
+        return Math.max(containerTop, existingBottom + separation) - unpackedTop;
     },
 
     _onSubgraphOpened({ subgraph, closingGraph, fromNode }) {
@@ -221,8 +264,10 @@ const XZGGroup = {
         const mapping = new Map(sourceNodes.map((n, i) => [String(n.id), newNodes[i]]));
         const offset = sourceNodes.length && newNodes.length ? [0, 1].map(i => (newNodes[0].pos?.[i] || 0) - (sourceNodes[0].pos?.[i] || 0)) : [0, 0];
         for (const group of Object.values(groups)) {
-            if (group.nodeIds.some(id => String(id) === String(containerId)))
+            const hasContainer = group.nodeIds.some(id => String(id) === String(containerId));
+            if (hasContainer) {
                 group.nodeIds = [...group.nodeIds.filter(id => String(id) !== String(containerId)), ...newNodes.map(n => n.id)];
+            }
         }
         for (const source of Object.values(sourceGroups)) {
             const group = this._copyGroups(source);
@@ -1707,9 +1752,9 @@ const XZGGroup = {
                 <button class="xzg-delete-btn" title="删除编组" style="border:none;background:none;cursor:pointer;padding:0 2px;flex-shrink:0;font-size:${headerHeight * 0.7}px;color:hsla(48,100%,55%,0.5);line-height:1;display:flex;align-items:center;">×</button>
             </div>
             <button type="button" class="xzg-run-group-btn" title="执行当前编组（F）" aria-label="执行当前编组" style="position:absolute;right:${8 * scale}px;top:${headerHeight}px;width:${104 * scale}px;height:${104 * scale}px;display:flex;align-items:flex-start;justify-content:flex-end;padding:0;border:none;border-radius:0;background:transparent;opacity:0;transform:scale(0.75);transition:opacity .3s ease-in-out,transform .3s ease-in-out,visibility .3s ease-in-out;cursor:pointer;pointer-events:auto;visibility:hidden;z-index:5;"><span class="xzg-run-group-btn-visual" style="display:block;width:${52 * scale}px;height:${52 * scale}px;margin-top:${6 * scale}px;"><svg viewBox="0 0 104 104" width="100%" height="100%" fill="none" aria-hidden="true" style="display:block;pointer-events:none;"><circle cx="52" cy="52" r="30.7" stroke="#FFD11A" stroke-width="12" fill="none" opacity="0.35" style="filter:blur(3px)"/><circle cx="52" cy="52" r="30.7" stroke="#FFD11A" stroke-width="4.5" fill="none"/></svg></span></button>
-            <div class="xzg-border-left" style="position:absolute;left:-3px;top:${headerHeight}px;width:10px;bottom:-3px;pointer-events:auto;cursor:move;z-index:2;"></div>
-            <div class="xzg-border-right" style="position:absolute;right:-3px;top:${headerHeight}px;width:10px;bottom:-3px;pointer-events:auto;cursor:move;z-index:2;"></div>
-            <div class="xzg-border-bottom" style="position:absolute;left:7px;right:7px;bottom:-3px;height:10px;pointer-events:auto;cursor:move;z-index:2;"></div>
+            <div class="xzg-border-left" style="position:absolute;left:-3px;top:${headerHeight}px;width:10px;bottom:-3px;pointer-events:auto;z-index:2;"></div>
+            <div class="xzg-border-right" style="position:absolute;right:-3px;top:${headerHeight}px;width:10px;bottom:-3px;pointer-events:auto;z-index:2;"></div>
+            <div class="xzg-border-bottom" style="position:absolute;left:7px;right:7px;bottom:-3px;height:10px;pointer-events:auto;z-index:2;"></div>
             <div class="xzg-resize-handle" title="拖动调整大小" style="position:absolute;right:2px;bottom:2px;width:14px;height:14px;cursor:nwse-resize;pointer-events:auto;opacity:0.6;z-index:3;">
                 <svg viewBox="0 0 14 14" width="14" height="14"><path d="M12 2L2 12 M8 12h4v-4" stroke="#FFD700" stroke-width="1.5" fill="none"/></svg>
             </div>
@@ -1766,7 +1811,7 @@ const XZGGroup = {
         // 将当前编组框提升到 overlay 最前面
         const bringToFront = () => { el.parentElement?.appendChild(el); };
 
-        // 边框点击：提升层级并启动拖动（便于选中重叠在下层的编组框）
+        // 边框点击：提升层级（便于选中重叠在下层的编组框）
         ['xzg-border-left', 'xzg-border-right', 'xzg-border-bottom'].forEach(cls => {
             const borderEl = el.querySelector('.' + cls);
             if (!borderEl) return;
@@ -1788,8 +1833,6 @@ const XZGGroup = {
                 if (e.button !== 0) return;
                 e.preventDefault(); e.stopPropagation();
                 bringToFront();
-                // Ctrl+拖动边框：仅移动框体，节点不跟随
-                self.startDrag(group.id, e, !!e.ctrlKey);
             });
             // 边框区域拦截了滚轮事件，需转发到画布以支持缩放
             borderEl.addEventListener('wheel', e => {
@@ -2638,8 +2681,8 @@ const XZGGroup = {
             box.innerHTML = `<div style="font-size:16px;font-weight:bold;color:#FFD700;margin-bottom:10px;">小珠光编组功能使用说明</div>
 <div style="color:#FFD700;font-weight:bold;">1、基本操作</div>
 选中节点 → Ctrl+G：创建编组框，包含所选节点<br>
-拖拽编组标题栏或边框：移动编组位置（框体与框内节点一起移动）<br>
-Ctrl+拖拽编组标题栏或边框：仅移动框体，框内节点不跟随<br>
+拖拽编组标题栏：移动编组位置（框体与框内节点一起移动）<br>
+Ctrl+拖拽编组标题栏：仅移动框体，框内节点不跟随<br>
 拖拽边框右下角：调整编组大小<br>
 编组可嵌套：编组框可以包含其他更小的编组框<br>
 <div style="color:#FFD700;font-weight:bold;margin-top:6px;">2、同级别反选模式</div>
@@ -2905,9 +2948,7 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
             if (refs.rpath) refs.rpath.setAttribute('stroke', `hsla(${h},${s}%,${l}%,${bo})`);
             if (refs.lockBtn) refs.lockBtn.style.color = g.locked ? '#f44336' : `hsla(${h},${s}%,${l}%,0.35)`;
         }
-        // 锁定状态：边框和调整手柄光标变化
-        const cursorVal = g.locked ? 'default' : 'move';
-        el.querySelectorAll('.xzg-border-left, .xzg-border-right, .xzg-border-bottom').forEach(b => b.style.cursor = cursorVal);
+        // 锁定状态：更新调整手柄光标
         const rh = el.querySelector('.xzg-resize-handle');
         if (rh) { rh.style.cursor = g.locked ? 'default' : 'nwse-resize'; rh.style.opacity = g.locked ? '0.2' : '0.6'; }
     },
@@ -4668,7 +4709,19 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
     }
 };
 
-app.registerExtension({ name: 'ComfyUI.xiaozhuguang.group', setup() { XZGGroup.init(); window.XZGGroup = XZGGroup; } });
+app.registerExtension({
+    name: 'ComfyUI.xiaozhuguang.group',
+    settings: [{
+        id: UNPACK_SEPARATION_SETTING,
+        name: xzgT('[小珠光] 启用「子工作流解包隔离」', '[Xiaozhuguang] Enable Subgraph Unpack Separation'),
+        type: 'boolean',
+        defaultValue: true,
+    }],
+    setup() {
+        XZGGroup.init();
+        window.XZGGroup = XZGGroup;
+    },
+});
 // 云同步统一入口：供“导入配置”后一键推送编组设置
 window.__xzgCloudPush = window.__xzgCloudPush || {};
 window.__xzgCloudPush.group = () => { try { window.XZGGroup?._queueCloudSave?.(); } catch (e) {} };

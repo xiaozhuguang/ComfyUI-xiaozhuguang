@@ -352,6 +352,7 @@ function style() {
     .xzg-lora-sidebar{width:240px;flex:none;overflow:auto;padding:12px;border-right:1px solid #494139;box-sizing:border-box}
     .xzg-lora-sidebar button{display:block;width:100%;text-align:left;overflow-wrap:anywhere;margin:5px 0;white-space:normal}
     .xzg-lora-sidebar .active{border-color:#e1b97d;background:#534433}
+    .xzg-lora-sidebar .xzg-lora-folder-hover{border-color:var(--nf-active-bar,#FFD700)}
     .xzg-lora-folder-row{display:flex;align-items:center;gap:4px}
     .xzg-lora-folder-toggle{width:20px;flex:none;padding:4px 0;pointer-events:none}
     .xzg-lora-folder-toggle svg{display:block;width:18px;height:18px;color:var(--nf-active-bar,#FFD700);transition:transform .15s;pointer-events:none}
@@ -458,6 +459,23 @@ async function openManager(node) {
     body.append(sidebar, content, detail); container.append(body, status);
     let data, folder = null, favorites = false, active = null, dirty = false;
     const expandedFolders = new Set();
+    const folderButtons = new Map();
+    const folderKey = (root, path) => JSON.stringify([root, path]);
+    let allFoldersButton, highlightedFolder;
+
+    function highlightFolder(item) {
+        highlightedFolder?.classList.remove("xzg-lora-folder-hover");
+        highlightedFolder = null;
+        if (!item) return;
+        const parts = item.path.split("/");
+        parts.pop();
+        while (parts.length && !highlightedFolder) {
+            highlightedFolder = folderButtons.get(folderKey(item.root, parts.join("/")));
+            parts.pop();
+        }
+        highlightedFolder ??= allFoldersButton;
+        highlightedFolder.classList.add("xzg-lora-folder-hover");
+    }
     const controller = new AbortController();
     window.addEventListener("keydown", event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" &&
@@ -577,11 +595,11 @@ async function openManager(node) {
         closeFolderMenu();
         const scrollTop = sidebar.scrollTop;
         sidebar.replaceChildren();
-        button("全部 LoRA", () => chooseFolder(null), sidebar);
+        folderButtons.clear();
+        allFoldersButton = button("全部 LoRA", () => chooseFolder(null), sidebar);
         button(`★ 收藏 (${data.items.filter(item => item.favorite).length})`, () => chooseFolder(null, true), sidebar);
         sidebar.append(element("p", "xzg-lora-muted", "真实目录 · 右键文件夹可重命名 · 可将卡片拖到文件夹"));
         const children = new Map();
-        const folderKey = (root, path) => JSON.stringify([root, path]);
         const counts = new Map();
         for (const item of data.items) {
             const parts = item.path.split("/");
@@ -625,6 +643,7 @@ async function openManager(node) {
             } else row.append(element("span", "xzg-lora-folder-spacer"));
             const b = button(`📁 ${directory.path.split("/").pop()} (${counts.get(key) || 0})`, activate, row);
             b.className = "xzg-lora-folder-label";
+            folderButtons.set(key, b);
             if (descendants.length) b.setAttribute("aria-expanded", String(expandedFolders.has(key)));
             b.title = directory.path;
             b.oncontextmenu = event => showFolderMenu(event, directory);
@@ -662,6 +681,7 @@ async function openManager(node) {
 
     function renderCards() {
         if (!data) return;
+        highlightFolder(null);
         tooltip.hidden = true;
         content.replaceChildren();
         const grid = element("div", "xzg-lora-grid"); content.append(grid);
@@ -674,15 +694,23 @@ async function openManager(node) {
         items.sort((a, b) => a.path.split("/").pop().localeCompare(b.path.split("/").pop(), "zh-CN"));
         for (const item of items) {
             const card = element("article", "xzg-lora-card"); card.draggable = item.exists;
-            card.ondragstart = e => { tooltip.hidden = true; e.dataTransfer.setData("application/x-xzg-lora", item.id); };
+            card.ondragstart = e => {
+                highlightFolder(null);
+                tooltip.hidden = true;
+                e.dataTransfer.setData("application/x-xzg-lora", item.id);
+            };
             card.onpointerenter = () => {
+                highlightFolder(item);
                 tooltip.replaceChildren(element("div", "xzg-lora-tooltip-name", item.path.split("/").pop()));
                 for (const [label, value] of [["标签", item.tags], ["备注 / 使用心得", item.notes], ["触发词", item.triggers]]) {
                     tooltip.append(element("div", "xzg-lora-tooltip-label", label), element("div", "xzg-lora-tooltip-value", value?.trim() || "未填写"));
                 }
                 tooltip.hidden = false; placeTooltip(card);
             };
-            card.onpointerleave = () => { tooltip.hidden = true; };
+            card.onpointerleave = () => {
+                highlightFolder(null);
+                tooltip.hidden = true;
+            };
             card.onclick = () => { if (mayDiscard()) edit(item); };
             if (item.thumbnail) {
                 const img = element("img", "xzg-lora-image"); img.loading = "lazy"; img.alt = item.path;

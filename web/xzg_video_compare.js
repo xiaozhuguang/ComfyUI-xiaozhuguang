@@ -4,7 +4,8 @@ import { xzgT } from "./xzg_i18n.js";
 
 const viewers = new Set();
 const minScreenHeight = 150;
-const minWidgetHeight = 315;
+const bottomPadding = 8;
+const minWidgetHeight = 315 + bottomPadding;
 const chartPadding = 8;
 const historyLimit = 48 * 1024 * 1024;
 
@@ -131,14 +132,15 @@ function makeCurve(label, axisLabel) {
 
 function createViewer(node) {
   const root = document.createElement("div");
-  root.style.cssText = `display:grid;grid-template-rows:minmax(min-content,1fr) auto;gap:8px;height:100%;min-height:${minWidgetHeight}px;color:#ddd;font:12px sans-serif`;
+  root.style.cssText = `display:grid;grid-template-rows:minmax(min-content,1fr) auto;gap:8px;box-sizing:border-box;height:100%;min-height:${minWidgetHeight}px;padding-bottom:${bottomPadding}px;color:#ddd;font:12px sans-serif`;
   const panes = document.createElement("div");
-  panes.style.cssText = "display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px";
+  panes.style.cssText = "display:grid;gap:8px";
   const referencePane = makePane(xzgT("参考画面", "Reference"));
+  referencePane.pane.style.display = "none";
   const previewPane = makePane(xzgT("采样预览", "Sampling preview"));
   panes.append(referencePane.pane, previewPane.pane);
   const curves = document.createElement("div");
-  curves.style.cssText = panes.style.cssText;
+  curves.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px";
   const metrics = makeCurve("σ / Δ", xzgT("悬停查看步骤，点击锁定或解锁。", "Hover to inspect a step. Click to lock or unlock."));
   const timing = makeCurve(xzgT("步耗时（毫秒）", "Step time (ms)"),
     xzgT("点击切换毫秒或秒。", "Click to switch between milliseconds and seconds."));
@@ -184,6 +186,8 @@ function createViewer(node) {
   let nextFrameAt = 0;
   let live;
   let latestFrames;
+  let latestFrameStep = -1;
+  const retiredRuns = new Set();
   let hoverStep;
   let lockedStep;
   let seconds = false;
@@ -216,6 +220,10 @@ function createViewer(node) {
       { points: timings, color: "#76c6af", fill: "rgba(118, 198, 175, .16)" },
     ], live.total, step, lockedStep != null);
     const saved = history.get(step);
+    const frameStep = saved ? step : latestFrameStep;
+    const previewLabel = xzgT("采样预览", "Sampling preview");
+    previewPane.pane.firstElementChild.textContent = frameStep < 0 ? previewLabel
+      : `${previewLabel} · ${xzgT("画面步", "Frame step")} ${frameStep}/${live.total}`;
     if (saved) previewPane.screen.title = "";
     else if (latestFrames) {
       previewPane.screen.title = xzgT("此步骤没有保留预览，正在显示最新画面。", "This step has no retained preview. Showing the latest preview.");
@@ -311,17 +319,13 @@ function createViewer(node) {
     configure(value) {
       if (!value) return;
       const url = value.video ? api.apiURL("/view?" + new URLSearchParams(value.video)) : undefined;
-      if (info?.source !== value.source || url !== referenceUrl) {
-        sequence = displayedFrame = latestFrames = undefined;
-        frameIndex = 0;
-        clearPreview();
-        previewPane.screen.title = "";
-      }
       info = value;
       if (!frameRequest) frameRequest = requestAnimationFrame(tick);
       if (url !== referenceUrl) {
         soughtTime = undefined;
         referenceUrl = url;
+        referencePane.pane.style.display = url ? "grid" : "none";
+        panes.style.gridTemplateColumns = url ? "repeat(2,minmax(0,1fr))" : "minmax(0,1fr)";
         if (url) reference.src = url;
         else reference.removeAttribute("src");
         reference.load();
@@ -330,28 +334,35 @@ function createViewer(node) {
     },
     updateLive(event) {
       if (!event || !matchesNodeId(event.node_id)) return;
+      if (retiredRuns.has(event.run_id)) return;
+      const newRun = !live || live.run_id !== event.run_id;
       const referenceInfo = event.reference ?? info;
-      if (referenceInfo
-        && (info?.source !== referenceInfo.source
-          || info?.video?.filename !== referenceInfo.video?.filename)) {
-        this.configure(referenceInfo);
-      }
-      if (!live || live.run_id !== event.run_id || event.step < live.step) {
+      if (newRun) {
+        if (live) {
+          retiredRuns.add(live.run_id);
+          if (retiredRuns.size > 32) retiredRuns.delete(retiredRuns.values().next().value);
+        }
         history.clear();
         historySize = 0;
         hoverStep = lockedStep = undefined;
         frameIndex = 0;
         frameInterval = 0;
+        latestFrameStep = -1;
         sequence = displayedFrame = latestFrames = undefined;
+        clearPreview();
+        previewPane.screen.title = "";
       }
-      // Curves and step metadata must advance even for steps whose frames were dropped.
-      live = event;
-      if (event.message) {
-        previewPane.screen.title = xzgT(event.message, event.message_en);
+      if (referenceInfo && (newRun || !info)) this.configure(referenceInfo);
+      // JPEG encoding can finish after a newer step's curve-only event.
+      if (newRun || event.step >= live.step) {
+        live = event;
+        if (event.message) previewPane.screen.title = xzgT(event.message, event.message_en);
       }
       if (event.frames?.length) {
-        previewPane.screen.title = "";
-        latestFrames = event.frames;
+        if (event.step >= latestFrameStep) {
+          latestFrameStep = event.step;
+          latestFrames = event.frames;
+        }
         if (!preview) {
           preview = mediaElement("img");
           previewPane.screen.append(preview);

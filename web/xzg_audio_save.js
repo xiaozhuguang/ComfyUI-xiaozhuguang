@@ -1740,6 +1740,18 @@ app.registerExtension({
                 }
             }
 
+            const removeHiddenWidgetInputs = () => {
+                // 隐藏控件仍保存值，但未连接的插槽会在音频口附近重叠。
+                for (let i = (node.inputs?.length ?? 0) - 1; i >= 0; i--) {
+                    const widgetName = node.inputs[i].widget?.name;
+                    if (widgetName && node.widgets?.some(w => w.name === widgetName && w.hidden)
+                        && !(node.isInputConnected?.(i) ?? (node.inputs[i].link != null))) {
+                        node.removeInput(i);
+                    }
+                }
+            };
+            removeHiddenWidgetInputs();
+
             // 两行双列：格式 | 质量，文件名前缀 | 模式。
             // 每行仅由左侧 widget 占据高度，右侧 widget 保留值/序列化但折叠高度。
             const pairRowHeight = 20;
@@ -1960,6 +1972,7 @@ app.registerExtension({
                     qualityWidget.value = String(qualityWidget.value);
                 }
                 requestAnimationFrame(() => {
+                    removeHiddenWidgetInputs();
                     node.onResize?.(node.size);
                     // 工作流加载后同步自动发送/自动导出开关图标状态（widget 值此时才恢复）
                     node._xzgQcRenderAuto?.();

@@ -625,6 +625,10 @@ class Xiaozhuguang {
         }
     }
 
+    isNodeTypeDeprecated(nodeType) {
+        return LiteGraph.registered_node_types?.[nodeType]?.nodeData?.deprecated === true;
+    }
+
     getInvalidFavorites() {
         return this.favorites.nodes.filter(n => !this.isNodeTypeValid(n.type));
     }
@@ -2984,6 +2988,7 @@ class Xiaozhuguang {
             } else {
                 // 单节点收藏
                 const isFavorited = self.isNodeFavorited(node.type);
+                if (!isFavorited && self.isNodeTypeDeprecated(node.type)) return options;
                 let favOption = {
                     content: isFavorited ? `⭐ ${xzgT('取消收藏节点','Unfavorite Node')}` : `☆ ${xzgT('收藏节点','Favorite Node')}`,
                     color: '#FFD700',
@@ -3067,7 +3072,7 @@ class Xiaozhuguang {
     }
 
     async addFavorite(node, categoryId = "default") {
-        if (!this.enabled) return;
+        if (!this.enabled || this.isNodeTypeDeprecated(node.type)) return;
         if (this.isNodeFavorited(node.type)) {
             return;
         }
@@ -3768,7 +3773,9 @@ class Xiaozhuguang {
             }
         }
 
-        nodes = nodes.filter(node => node.type !== "XiaozhuguangWanLoraManager");
+        nodes = nodes.filter(node =>
+            node.type !== "XiaozhuguangWanLoraManager" && !this.isNodeTypeDeprecated(node.type)
+        );
 
         if (this.currentSearch) {
             nodes = nodes.filter(n =>
@@ -5408,6 +5415,7 @@ class Xiaozhuguang {
     }
 
     showAddToCategoryDialog(node) {
+        if (this.isNodeTypeDeprecated(node.type)) return;
         const cats = this.favorites.categories;
         let optionsHTML = "";
         for (const cat of cats) {
@@ -5450,6 +5458,7 @@ class Xiaozhuguang {
     }
 
     showBatchAddToCategoryDialog(nodes) {
+        nodes = nodes?.filter(node => !this.isNodeTypeDeprecated(node.type));
         if (!nodes || nodes.length === 0) return;
 
         const cats = this.favorites.categories;

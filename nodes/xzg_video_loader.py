@@ -631,6 +631,12 @@ def ffmpeg_frame_generator(video, force_rate, frame_load_cap, skip_frames,
         with subprocess.Popen(args_all_frames, stdout=subprocess.PIPE) as proc:
             bpi = size[0] * size[1] * 8
 
+            def _decode_frame(buf):
+                pixels = np.frombuffer(buf, dtype="<u2").reshape(size[1], size[0], 4)
+                if not alpha:
+                    pixels = pixels[:, :, :3]
+                return np.divide(pixels, 65535.0, dtype=np.float32)
+
             def _read_one_frame():
                 """从 ffmpeg stdout 读取一帧，返回 numpy 数组或 None（EOF）"""
                 buf = bytearray(bpi)
@@ -641,11 +647,7 @@ def ffmpeg_frame_generator(video, force_rate, frame_load_cap, skip_frames,
                         return None
                     buf[off:off + len(chunk)] = chunk
                     off += len(chunk)
-                frame = np.frombuffer(buf, dtype=np.dtype(np.uint16).newbyteorder("<")
-                                      ).reshape(size[1], size[0], 4) / 65535.0
-                if not alpha:
-                    frame = frame[:, :, :-1]
-                return frame
+                return _decode_frame(buf)
 
             if is_upscale:
                 # 升帧：按 floor(k * src/dst) 选择/复制帧（与达芬奇一致）
@@ -682,18 +684,14 @@ def ffmpeg_frame_generator(video, force_rate, frame_load_cap, skip_frames,
                         continue
                     if len(bytes_read) == 0:
                         break
-                    current_bytes[current_offset:len(bytes_read)] = bytes_read
+                    current_bytes[current_offset:current_offset + len(bytes_read)] = bytes_read
                     current_offset += len(bytes_read)
                     if current_offset == bpi:
                         if prev_frame is not None:
                             yield prev_frame
                             frames_added += 1
                             _report(frames_added, max(1, int(yieldable_frames)))
-                        prev_frame = np.frombuffer(current_bytes,
-                                                   dtype=np.dtype(np.uint16).newbyteorder("<")
-                                                   ).reshape(size[1], size[0], 4) / 65535.0
-                        if not alpha:
-                            prev_frame = prev_frame[:, :, :-1]
+                        prev_frame = _decode_frame(current_bytes)
                         current_offset = 0
                 if prev_frame is not None:
                     yield prev_frame
@@ -914,48 +912,27 @@ class XiaozhuguangVideoLoader:
                     (src_w, src_h, src_fps, src_dur, src_frames,
                      target_frame_time, yieldable, new_w, new_h, alpha) = info
 
-        # ── A1：帧堆叠（内存模式）──────────────────────────────────────────────────────────────────
-        # 「标准」= list 累积 + np.stack/astype（峰值≈3×）；「低内存」= 预分配缓冲
-        # 流式写入 + torch 零复制（峰值≈1~1.5×），与低内存版 load_video 一致。
-        if 内存模式 == "低内存":
-            ch_count = 4 if alpha else 3
-            cap = max(8, int(yieldable) + 8) if yieldable and yieldable > 0 else 64
-            buf = np.empty((cap, new_h, new_w, ch_count), np.float32)
-            count = 0
-            try:
-                for frame in gen:
-                    if count >= buf.shape[0]:
-                        grow = np.empty((buf.shape[0] * 3 // 2 + 8, new_h, new_w, ch_count), np.float32)
-                        grow[:count] = buf[:count]
-                        buf = grow
-                    buf[count] = frame
-                    count += 1
-            except StopIteration:
-                pass
+        # 两种内存模式共用逐帧写入路径，保留内存模式参数以兼容已有工作流。
+        channels = 4 if alpha else 3
+        capacity = int(yieldable) if yieldable and yieldable > 0 else 8
+        count = 0
+        for frame in gen:
             if count == 0:
-                raise RuntimeError(
-                    f"No frames decoded from video（窗口内没有可读帧：跳过帧数 {跳过帧数} / "
-                    f"帧数上限 {帧数上限}，请检查是否超出视频总帧数）")
-            pbar.update_absolute(650, 1000)  # 读帧+流式堆叠完成
-            # buf[:count] 是连续视图，torch.from_numpy 零复制
-            image_tensor = torch.from_numpy(buf[:count]).view(-1, new_h, new_w, ch_count)
-        else:
-            frames = []
-            try:
-                for frame in gen:
-                    frames.append(frame)
-            except StopIteration:
-                pass
-            if not frames:
-                raise RuntimeError(
-                    f"No frames decoded from video（窗口内没有可读帧：跳过帧数 {跳过帧数} / "
-                    f"帧数上限 {帧数上限}，请检查是否超出视频总帧数）")
-            pbar.update_absolute(600, 1000)  # 读帧完成
-            channels = 4 if alpha else 3
-            image_tensor = torch.from_numpy(
-                np.stack(frames).astype(np.float32)
-            ).view(-1, new_h, new_w, channels)
-            pbar.update_absolute(650, 1000)  # 帧堆叠/张量转换完成
+                buffer = np.empty((capacity, new_h, new_w, channels), dtype=np.float32)
+            elif count == buffer.shape[0]:
+                grown = np.empty((count + max(1, count // 2), new_h, new_w, channels),
+                                 dtype=np.float32)
+                grown[:count] = buffer
+                buffer = grown
+                del grown
+            buffer[count] = frame
+            count += 1
+        if count == 0:
+            raise RuntimeError(
+                f"No frames decoded from video（窗口内没有可读帧：跳过帧数 {跳过帧数} / "
+                f"帧数上限 {帧数上限}，请检查是否超出视频总帧数）")
+        image_tensor = torch.from_numpy(buffer[:count])
+        pbar.update_absolute(650, 1000)
 
         loaded_fps = 1.0 / target_frame_time if target_frame_time > 0 else src_fps
         loaded_count = image_tensor.shape[0]

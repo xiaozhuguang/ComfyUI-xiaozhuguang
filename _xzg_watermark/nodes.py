@@ -29,6 +29,7 @@ import numpy as np
 import torch
 import folder_paths
 from aiohttp import web
+from comfy.model_management import InterruptProcessingException
 from server import PromptServer
 
 from .mask_tracking import track_outline
@@ -39,6 +40,7 @@ MANUAL_MODEL_NAME = "手工跟踪"
 # 预览结果缓存：key=(视频内容哈希,帧数,宽,高,max_side,max_frames) -> {files, idx, vid}
 # 同视频重复"点击加载视频"直接复用已落盘文件（秒回）；temp 被清理时按文件存在性自动失效
 _PREVIEW_CACHE = {}
+_MASK_IMPORT_CACHE = {}
 _LATEST_TRACKING_SOURCE = None
 _TRACK_PROGRESS = {}
 
@@ -150,18 +152,18 @@ def _poly_signed_area(pts):
 def _align_poly(pb, pa):
     """把手绘多边形 pb 对齐到 pa 的对应关系——插值只考虑形状本身，不考虑空间翻转：
     1) 绕向统一：有向面积符号与 pa 相反时整体反转（一帧顺时针、一帧逆时针不再互相穿插）；
-    2) 起点对齐：循环旋转使首点为距 pa 首点最近的点（起笔位置不同不再折叠）。
+    2) 起点对齐：消除整体位移后，选择对应点总距离最小的循环顺序。
     前提：pb/pa 均为前端 resamplePoly 输出的等长闭合点列。
     对齐后再逐点线性插值，即为纯形状渐变。"""
     pts = [[float(p[0]), float(p[1])] for p in pb]
     if _poly_signed_area(pts) * _poly_signed_area(pa) < 0:
         pts.reverse()
-    a0 = (float(pa[0][0]), float(pa[0][1]))
-    bi, bd = 0, None
-    for i, p in enumerate(pts):
-        d = (p[0] - a0[0]) ** 2 + (p[1] - a0[1]) ** 2
-        if bd is None or d < bd:
-            bd, bi = d, i
+    first = np.asarray(pa, dtype=np.float64)
+    second = np.asarray(pts, dtype=np.float64)
+    first = first - first.mean(axis=0)
+    second = second - second.mean(axis=0)
+    bi = min(range(len(pts)),
+             key=lambda index: np.square(np.roll(second, -index, axis=0) - first).sum())
     return pts[bi:] + pts[:bi]
 
 
@@ -215,12 +217,12 @@ def _fill_box_or_poly(masks, t, r, W, H):
     if isinstance(r, dict) and r.get("poly"):
         pts = _poly_to_px(r["poly"], W, H)
         if pts:
-            cv2.fillPoly(masks[t], [np.array(pts, np.int32)], 255)
+            cv2.fillPoly(masks[t], [np.array(pts, np.int32)], 1.0)
         return
     rect = _box_to_px(r, W, H)
     if rect:
         x1, y1, x2, y2 = rect
-        masks[t, y1:y2, x1:x2] = 255
+        masks[t, y1:y2, x1:x2] = 1.0
 
 
 def _parse_regions(data):
@@ -314,6 +316,131 @@ def _video_id(image):
     return digest.hexdigest()
 
 
+def _sample_closed_outline(points, count):
+    closed = np.vstack((points, points[0]))
+    lengths = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(closed, axis=0), axis=1))]
+    samples = np.linspace(0, lengths[-1], count, endpoint=False)
+    return np.column_stack([np.interp(samples, lengths, axis) for axis in closed.T])
+
+
+def _mask_frame_contours(pixels):
+    binary = (pixels.detach().cpu().float().numpy() >= 0.5).astype(np.uint8)
+    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return sorted((contour for contour in contours if cv2.contourArea(contour) > 0),
+                  key=cv2.contourArea, reverse=True)
+
+
+def _outline_match_score(first, second):
+    x, y, w, h = first
+    u, v, a, b = second
+    intersection = max(0, min(x + w, u + a) - max(x, u)) * max(0, min(y + h, v + b) - max(y, v))
+    overlap = intersection / (w * h + a * b - intersection)
+    distance = np.hypot((x + w / 2) - (u + a / 2), (y + h / 2) - (v + b / 2))
+    distance /= max(w, h, a, b)
+    return 1 + overlap - min(distance, 1) * 0.1 if overlap else max(0, 1 - distance / 1.5) * 0.5
+
+
+def _match_mask_contours(contours, last_boxes):
+    boxes = [cv2.boundingRect(contour) for contour in contours]
+    candidates = sorted(
+        ((_outline_match_score(old, box), track, index)
+         for track, old in enumerate(last_boxes) for index, box in enumerate(boxes)),
+        reverse=True,
+    )
+    used_tracks, used_contours = set(), set()
+    for score, track, index in candidates:
+        if score <= 0:
+            break
+        if track in used_tracks or index in used_contours:
+            continue
+        used_tracks.add(track)
+        used_contours.add(index)
+        last_boxes[track] = boxes[index]
+        yield track, contours[index]
+    for index, box in enumerate(boxes):
+        if len(last_boxes) >= 8:
+            break
+        if index not in used_contours:
+            track = len(last_boxes)
+            last_boxes.append(box)
+            yield track, contours[index]
+
+
+def _mask_to_editable_tracks(mask, frame_count, anchor_count=0):
+    if mask.ndim not in (3, 4) or mask.shape[-3] != frame_count or min(mask.shape[-2:]) < 1:
+        raise ValueError("外部遮罩需要与视频逐帧对应，格式为 [帧数, 高, 宽] 或 [对象数, 帧数, 高, 宽]")
+    if anchor_count != 0 and not 3 <= anchor_count <= 64:
+        raise ValueError("导入锚点数必须为 3–64，0 表示自动")
+    minimum, maximum = (anchor_count, anchor_count) if anchor_count else (16, 20)
+    height, width = mask.shape[-2:]
+    tracks = {}
+    previous_points = {}
+    last_boxes = []
+
+    def save_outline(track, frame, contour):
+        points = cv2.approxPolyDP(contour, 0.75, True).reshape(-1, 2)
+        if len(points) < 3:
+            points = contour.reshape(-1, 2)
+        if len(points) > maximum:
+            points = _sample_closed_outline(points, maximum)
+        elif len(points) < minimum:
+            points = points.astype(np.float64)
+            while len(points) < minimum:
+                following = np.roll(points, -1, axis=0)
+                longest = np.argmax(np.square(following - points).sum(axis=1))
+                midpoint = (points[longest] + following[longest]) / 2
+                points = np.insert(points, longest + 1, midpoint, axis=0)
+        points = points / [width, height]
+        if _poly_signed_area(points) < 0:
+            points = points[::-1]
+        previous = previous_points.get(track)
+        if previous is not None and len(previous) == len(points):
+            centered = points - points.mean(axis=0)
+            reference = previous - previous.mean(axis=0)
+            shift = min(range(len(points)),
+                        key=lambda offset: np.square(np.roll(centered, offset, axis=0) - reference).sum())
+            points = np.roll(points, shift, axis=0)
+        previous_points[track] = points
+        curve = []
+        for index, point in enumerate(points):
+            x, y = point
+            before = point - points[index - 1]
+            after = points[(index + 1) % len(points)] - point
+            before_length, after_length = np.linalg.norm(before), np.linalg.norm(after)
+            tangent = before + after
+            if np.dot(tangent, before) < 0 or np.dot(tangent, after) < 0:
+                tangent = before / (before_length or 1) + after / (after_length or 1)
+            direction = tangent / (np.linalg.norm(tangent) or 1)
+            before = point - direction * before_length / 3
+            after = point + direction * after_length / 3
+            curve.append({"x": x, "y": y, "in": {"x": before[0], "y": before[1]},
+                          "out": {"x": after[0], "y": after[1]}, "auto": False})
+        t = np.arange(32)[:, None] / 32
+        u = 1 - t
+        segments = []
+        for index, node in enumerate(curve):
+            following = (index + 1) % len(curve)
+            a = np.array([node["out"]["x"], node["out"]["y"]])
+            b = np.array([curve[following]["in"]["x"], curve[following]["in"]["y"]])
+            segments.append(u**3 * points[index] + 3*u*u*t * a + 3*u*t*t * b + t**3 * points[following])
+        tracks.setdefault(track, {})[str(frame)] = {
+            "curve": curve, "poly": _sample_closed_outline(np.concatenate(segments), 96).tolist(),
+        }
+
+    if mask.ndim == 4:
+        for track, frames in enumerate(mask[:8]):
+            for frame, pixels in enumerate(frames):
+                contours = _mask_frame_contours(pixels)
+                if contours:
+                    save_outline(track, frame, contours[0])
+    else:
+        for frame, pixels in enumerate(mask):
+            contours = _mask_frame_contours(pixels)
+            for track, contour in _match_mask_contours(contours, last_boxes):
+                save_outline(track, frame, contour)
+    return tracks
+
+
 class VideoWatermarkDetector:
     """视频遮罩手工跟踪节点（显示名）：批量帧输入 -> 逐帧遮罩（检测图输出已取消）。"""
 
@@ -329,16 +456,21 @@ class VideoWatermarkDetector:
                     "default": "",
                     "tooltip": _param_tooltip("regions_data")}),
             },
+            "optional": {"external_mask": ("MASK", {"lazy": True, "tooltip": "连接逐帧遮罩，在预览工具栏点击导入"})},
             "hidden": {"unique_id": "UNIQUE_ID"},
         }
 
     OUTPUT_NODE = False  # 普通队列仅在下游需要遮罩时执行。
     HAS_INTERMEDIATE_OUTPUT = True  # Replay the editor preview when the MASK is cached.
+    _require_active_tracks = True
     RETURN_TYPES = ("MASK",)
     RETURN_NAMES = ("颜色遮罩批次",)
     FUNCTION = "detect"
     CATEGORY = "小珠光/视频"
     DESCRIPTION = ""  # 悬停不弹使用说明（说明走前端视窗「使用说明」按钮）
+
+    def check_lazy_status(self, **kwargs):
+        return []
 
     def detect(self, image, model_name=MANUAL_MODEL_NAME,
                regions_data="", unique_id=None, **kwargs):
@@ -354,6 +486,7 @@ class VideoWatermarkDetector:
 
         manual_kf, sample_idx, fill_edges = _parse_regions(regions_data)
         preview, sample_idx_out, vid = _build_preview(image, max_side=768, max_frames=n)
+        external_tracks = {}
         try:
             data = json.loads(regions_data) if isinstance(regions_data, str) else regions_data
             auto = data.get("auto_tracking", {})
@@ -361,13 +494,16 @@ class VideoWatermarkDetector:
             if source_id and source_id != vid:
                 manual_kf = {}
             tracked = auto["tracks"] if auto["video_id"] == vid else {}
+            if auto["video_id"] == vid and isinstance(auto.get("external_tracks"), dict):
+                external_tracks = auto["external_tracks"]
             if not isinstance(tracked, dict):
                 tracked = {}
         except (AttributeError, KeyError, TypeError, ValueError):
             tracked = {}
 
-        track_masks = {}
-        for track_id, track in manual_kf.items():
+        active_tracks = []
+        for track_id in dict.fromkeys((*manual_kf, *tracked)):
+            track = manual_kf.get(track_id, {})
             try:
                 track_index = int(track_id) - 1
             except (TypeError, ValueError):
@@ -389,15 +525,36 @@ class VideoWatermarkDetector:
                 if 0 <= actual < n and boxes:
                     kf_actual[actual] = boxes
             keys = sorted(kf_actual)
-            if not keys:
-                continue
-            track_mask = track_masks.setdefault(
-                track_index, np.zeros((n, H, W), dtype=np.uint8))
             auto_frames = tracked.get(track_id, {})
             if not isinstance(auto_frames, dict):
                 auto_frames = {}
+            if not keys and not auto_frames:
+                continue
+            active_tracks.append((track_index, track_id, kf_actual, keys, auto_frames))
+
+        if self._require_active_tracks and not active_tracks:
+            message = "小珠光视频遮罩手工跟踪未绘制任何内容"
+            server = PromptServer.instance
+            if not server.client_id:
+                raise ValueError(message)
+            server.send_sync("xzg_manual_tracking_empty", {
+                "node": unique_id,
+                "message": message,
+                "preview": [{"preview_str": json.dumps(
+                    {"frames": preview, "sample_idx": sample_idx_out, "video_id": vid},
+                    ensure_ascii=False,
+                )}],
+            }, server.client_id)
+            raise InterruptProcessingException()
+
+        track_slots = {index: slot for slot, index in enumerate(sorted({track[0] for track in active_tracks}))}
+        # 矩形和多边形均绘制二值遮罩，直接写入最终的 float32 输出。
+        masks = np.zeros((len(track_slots), n, H, W), dtype=np.float32)
+        for track_index, track_id, kf_actual, keys, auto_frames in active_tracks:
+            track_mask = masks[track_slots[track_index]]
 
             rectangles = [None] * n
+            aligned_polygons = {}
             for t in range(n):
                 boxes_here = kf_actual.get(t)
                 if boxes_here is None:
@@ -405,9 +562,11 @@ class VideoWatermarkDetector:
                     if isinstance(region, dict):
                         boxes_here = [region]
                 if boxes_here is None:
+                    if not keys:
+                        continue
                     index = bisect_right(keys, t)
                     if index == 0 or index == len(keys):
-                        if not fill_edges:
+                        if not fill_edges or external_tracks.get(track_id):
                             continue
                         boxes_here = kf_actual[keys[0] if index == 0 else keys[-1]]
                     else:
@@ -417,7 +576,9 @@ class VideoWatermarkDetector:
                         pa, pb = ra.get("poly"), rb.get("poly")
                         if (isinstance(pa, list) and isinstance(pb, list)
                                 and len(pa) == len(pb) and len(pa) >= 3):
-                            pb = _align_poly(pb, pa)
+                            if index not in aligned_polygons:
+                                aligned_polygons[index] = _align_poly(pb, pa)
+                            pb = aligned_polygons[index]
                             boxes_here = [{"poly": [[x + (u - x) * tt, y + (v - y) * tt]
                                                     for (x, y), (u, v) in zip(pa, pb)]}]
                         elif not pa and not pb and all(k in ra and k in rb for k in ("x1", "y1", "x2", "y2")):
@@ -449,16 +610,9 @@ class VideoWatermarkDetector:
                 x1, y1, x2, y2 = rect
                 previous = rect
                 track_mask[t, max(0, y1 - margin):min(H, y2 + margin),
-                           max(0, x1 - margin):min(W, x2 + margin)] = 255
+                           max(0, x1 - margin):min(W, x2 + margin)] = 1.0
 
-        # ---- 2) 遮罩转张量（检测分辨率=原尺寸，无需缩放）----
-        ordered_masks = [track_masks[index] for index in sorted(track_masks)]
-        mask_batch = (torch.from_numpy(np.stack(ordered_masks)).float().div_(255.0)
-                      if ordered_masks else torch.zeros((0, n, H, W), dtype=torch.float32))
-
-        # 检测图（可视化 IMAGE）输出已按需求取消：原来占执行耗时的
-        # 全帧 uint8 转换 / np.stack / float32 归一化（约 2/3 内存开销）整体删除，
-        # 关键帧插值结果仍由前端预览视窗承担展示职责。
+        mask_batch = torch.from_numpy(masks)
 
         print(f"[视频水印检测] 完成: {n}帧, 模式=manual(手工跟踪), "
               f"耗时 {time.time() - t_start:.2f}s")
@@ -475,8 +629,52 @@ class XZGManualTrackingLoadPreview(VideoWatermarkDetector):
     """Only used by the editor's explicit load request, never saved in workflows."""
 
     OUTPUT_NODE = True
+    _require_active_tracks = False
     CATEGORY = "小珠光/内部"
     DEPRECATED = True
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        inputs["optional"]["mask_import_id"] = ("STRING",)
+        inputs["optional"]["mask_import_anchors"] = ("INT", {"default": 14, "min": 0, "max": 64})
+        return inputs
+
+    def check_lazy_status(self, external_mask=None, mask_import_id=None, **kwargs):
+        return ["external_mask"] if mask_import_id and external_mask is None else []
+
+    def detect(self, image, external_mask=None, mask_import_id=None, mask_import_anchors=14, **kwargs):
+        if not mask_import_id:
+            return super().detect(image, **kwargs)
+        if external_mask is None:
+            raise ValueError("请先连接外部遮罩")
+        frame_count, _, _, channels = image.shape
+        if frame_count == 0 or channels not in (3, 4):
+            raise ValueError("外部遮罩导入需要非空的 RGB/RGBA 视频帧")
+        if external_mask.ndim not in (3, 4) or external_mask.shape[-3] != frame_count or min(external_mask.shape[-2:]) < 1:
+            raise ValueError("外部遮罩需要与视频逐帧对应，格式为 [帧数, 高, 宽] 或 [对象数, 帧数, 高, 宽]")
+
+        # 按实际像素缓存，兼容推理张量和重新生成的等值遮罩。
+        digest = hashlib.sha256()
+        batches = (external_mask,) if external_mask.ndim == 3 else external_mask
+        for batch in batches:
+            for frame in batch:
+                digest.update(frame.detach().cpu().float().contiguous().numpy())
+        key = (tuple(external_mask.shape), digest.digest(), mask_import_anchors)
+        tracks = _MASK_IMPORT_CACHE.pop(key, None)
+        if tracks is None:
+            tracks = _mask_to_editable_tracks(external_mask, frame_count, mask_import_anchors)
+        _MASK_IMPORT_CACHE[key] = tracks
+        if len(_MASK_IMPORT_CACHE) > 4:
+            del _MASK_IMPORT_CACHE[next(iter(_MASK_IMPORT_CACHE))]
+
+        preview, sample_idx, video_id = _build_preview(image, max_side=768, max_frames=frame_count)
+        return {"ui": {
+            "preview": [{"preview_str": json.dumps({"frames": preview, "sample_idx": sample_idx, "video_id": video_id}, ensure_ascii=False),
+                         "is_init": True}],
+            "mask_import": [{"id": mask_import_id, "tracks": tracks,
+                             "width": int(image.shape[2]), "height": int(image.shape[1])}],
+        }}
 
 
 

@@ -1,4 +1,6 @@
 """Mask cleanup and per-frame morphology using standard SciPy operations."""
+from collections import deque
+
 import numpy as np
 import torch
 
@@ -50,6 +52,8 @@ class XiaozhuguangMaskCleanupRepair:
                     "tooltip": "平滑视频遮罩的移动轨迹，减少相邻帧之间的位置抖动。数值越大，移动越平缓，快速转向也更容易被抹平。1关闭。"}),
                 "scale_smoothing_frames": ("INT", {"default": 1, "min": 1, "max": 240,
                     "tooltip": "平滑遮罩宽高的变化。数值越大，缩放越平缓。1关闭。"}),
+                "contour_smoothing_radius": ("INT", {"default": 0, "min": 0, "max": 4,
+                    "tooltip": "对齐相邻帧后取遮罩的中值，减少轮廓闪烁。数值为前后各取的帧数，0关闭。"}),
             },
         }
 
@@ -57,7 +61,8 @@ class XiaozhuguangMaskCleanupRepair:
     def _cleanup(values, temporal, threshold, method, shrink, min_pixels, min_frames, edge_grow, ndi):
         binary = values > threshold
         if not binary.any():
-            return np.zeros_like(values)
+            values.fill(0)
+            return values
         connectivity = np.ones((3,) * binary.ndim, dtype=bool)
         labels, count = ndi.label(binary, structure=connectivity)
         objects = ndi.find_objects(labels)
@@ -87,7 +92,8 @@ class XiaozhuguangMaskCleanupRepair:
             selected = np.stack([ndi.binary_dilation(frame, structure=cross, iterations=edge_grow)
                                  for frame in selected]) if temporal else ndi.binary_dilation(
                                      selected, structure=cross, iterations=edge_grow)
-        return values * selected
+        np.multiply(values, selected, out=values)
+        return values
 
     @staticmethod
     def _repair_cpu(values, erode_dilate, fill_holes, remove_isolated_pixels, smooth, blur, ndi, check, tapered_corners=False):
@@ -125,7 +131,6 @@ class XiaozhuguangMaskCleanupRepair:
         # Bound concurrent padded buffers; do not retain the whole video on GPU.
         frame_bytes = (height + 2 * radius) * (width + 2 * radius) * 4 * 16
         chunk_size = max(1, min(8, int(free * 0.2) // max(1, frame_bytes)))
-        result = np.empty_like(values)
 
         def morph(x, radius, dilate, tapered=False):
             if tapered:
@@ -163,39 +168,82 @@ class XiaozhuguangMaskCleanupRepair:
                     x = (x > 0.5).float()
                 if blur:
                     x = gaussian(x, blur)
-                result[start:start + len(x)] = x[:, 0].cpu().numpy()
+                values[start:start + len(x)] = x[:, 0].cpu().numpy()
                 del x
-        return result
+        return values
 
     @staticmethod
-    def _smooth_geometry(segment, position_frames, scale_frames, ndi, check):
+    def _smooth_geometry(segment, position_frames, scale_frames, contour_radius, ndi, check):
         centers = []
         sizes = []
+        bounds = []
         for frame in segment:
             check()
-            foreground = frame > frame.max() * 0.5
-            axes = [np.flatnonzero(foreground.any(axis=axis)) for axis in (1, 0)]
-            centers.append([(indices[0] + indices[-1]) / 2 for indices in axes])
-            sizes.append([indices[-1] - indices[0] + 1 for indices in axes])
+            weights = np.clip(frame, 0, 1)
+            center = []
+            size = []
+            for axis in (1, 0):
+                profile = weights.sum(axis=axis, dtype=np.float64)
+                cumulative = np.cumsum(profile)
+                # Measure the middle half of the mask mass. Interpolate within
+                # pixels so small changes in soft edges do not snap the geometry.
+                targets = cumulative[-1] * np.array([0.25, 0.75])
+                pixels = np.searchsorted(cumulative, targets)
+                before = cumulative[pixels] - profile[pixels]
+                lower, upper = pixels - 0.5 + (targets - before) / profile[pixels]
+                center.append((lower + upper) / 2)
+                size.append(2 * (upper - lower))
+            centers.append(center)
+            sizes.append(size)
+            if contour_radius:
+                axes = [np.flatnonzero(frame.any(axis=axis)) for axis in (1, 0)]
+                # Include one source pixel around the support for bilinear interpolation.
+                bounds.append([(axis[0] - 1, axis[-1] + 1) for axis in axes])
         centers = np.asarray(centers)
         sizes = np.asarray(sizes)
+        bounds = np.asarray(bounds)
         target_centers = centers
         if position_frames > 1:
             target_centers = ndi.gaussian_filter1d(
                 centers, max(0.5, position_frames / 6), axis=0, mode="nearest")
-        inverse_scales = np.ones_like(centers)
+        target_sizes = sizes
         if scale_frames > 1:
-            log_sizes = np.log(sizes)
-            smoothed = ndi.gaussian_filter1d(
-                log_sizes, max(0.5, scale_frames / 6), axis=0, mode="nearest")
-            inverse_scales = np.exp(log_sizes - smoothed)
+            target_sizes = np.exp(ndi.gaussian_filter1d(
+                np.log(sizes), max(0.5, scale_frames / 6), axis=0, mode="nearest"))
+        pending = deque()
         for index, frame in enumerate(segment):
             check()
-            scale = inverse_scales[index]
+            if contour_radius:
+                # Keep the window symmetric near the ends of each active run.
+                radius = min(contour_radius, index, len(segment) - 1 - index)
+                start = index - radius
+                stop = index + radius + 1
+                scales = sizes[start:stop] / target_sizes[index]
+                offsets = centers[start:stop] - target_centers[index] * scales
+                support = (bounds[start:stop] - offsets[..., None]) / scales[..., None]
+                lower = np.clip(np.floor(support[:, :, 0].min(axis=0)), 0, frame.shape).astype(int)
+                upper = np.clip(np.ceil(support[:, :, 1].max(axis=0)) + 1, 0, frame.shape).astype(int)
+                region = tuple(slice(lo, hi) for lo, hi in zip(lower, upper))
+                aligned = np.empty((stop - start, *(upper - lower)), dtype=segment.dtype)
+                for slot, (scale, offset) in enumerate(zip(scales, offsets)):
+                    check()
+                    ndi.affine_transform(segment[start + slot], np.diag(scale), offset=offset + lower * scale,
+                                         order=1, mode="grid-constant", output=aligned[slot])
+                pending.append((region, np.median(aligned, axis=0, overwrite_input=True)))
+                # Write back only after the last window that reads this input.
+                if index >= contour_radius:
+                    region, result = pending.popleft()
+                    segment[index - contour_radius].fill(0)
+                    segment[index - contour_radius][region] = result
+                continue
+            scale = sizes[index] / target_sizes[index]
             offset = centers[index] - target_centers[index] * scale
             if not (np.allclose(scale, 1) and np.allclose(offset, 0, atol=1e-6)):
                 segment[index] = ndi.affine_transform(
                     frame, np.diag(scale), offset=offset, order=1, mode="grid-constant")
+        for index, (region, result) in enumerate(pending, start=len(segment) - len(pending)):
+            segment[index].fill(0)
+            segment[index][region] = result
 
     @staticmethod
     def _fill_missing_frames(values, boundaries, max_gap, ndi, check):
@@ -232,10 +280,11 @@ class XiaozhuguangMaskCleanupRepair:
                 repair_enabled=False, erode_dilate=0, fill_holes=0,
                 remove_isolated_pixels=0, smooth=0, blur=0, mask=None,
                 mask_binarize=False, mask_threshold=0.5, tapered_corners=False,
-                temporal_smooth_radius=0, position_smoothing_frames=1, scale_smoothing_frames=1):
+                temporal_smooth_radius=0, position_smoothing_frames=1, scale_smoothing_frames=1,
+                contour_smoothing_radius=0):
         if mask is None or mask.numel() == 0:
             return (None,)
-        smooth_geometry = position_smoothing_frames > 1 or scale_smoothing_frames > 1
+        smooth_geometry = position_smoothing_frames > 1 or scale_smoothing_frames > 1 or contour_smoothing_radius > 0
         if not any((cleanup_enabled, repair_enabled, erode_dilate, mask_binarize,
                     temporal_smooth_radius, smooth_geometry)):
             return (mask,)
@@ -254,15 +303,16 @@ class XiaozhuguangMaskCleanupRepair:
             raise ValueError("遮罩需要[批次, 高, 宽]或[高, 宽]格式。")
         if method not in ("收缩重建", "连通区域"):
             raise ValueError("未知的遮罩处理模式。")
-        values = source.detach().to(device="cpu", dtype=torch.float32).numpy().copy()
-        if cleanup_enabled:
-            temporal = len(values) > 1
-            if temporal:
-                values = self._cleanup(values, True, threshold, method, shrink, min_pixels, min_frames, edge_grow, ndi)
-            else:
-                for i in range(len(values)):
-                    check()
-                    values[i] = self._cleanup(values[i], False, threshold, method, shrink, min_pixels, 1, edge_grow, ndi)
+        def prepare_values():
+            values = source.detach().to(device="cpu", dtype=torch.float32, copy=True).numpy()
+            if cleanup_enabled:
+                if len(values) > 1:
+                    self._cleanup(values, True, threshold, method, shrink, min_pixels, min_frames, edge_grow, ndi)
+                else:
+                    self._cleanup(values[0], False, threshold, method, shrink, min_pixels, 1, edge_grow, ndi)
+            return values
+
+        values = prepare_values()
         if erode_dilate or (repair_enabled and any((fill_holes, remove_isolated_pixels, smooth, blur))):
             options = (erode_dilate,) + ((fill_holes, remove_isolated_pixels, smooth, blur) if repair_enabled else (0, 0, 0, 0))
             # Small jobs cost less on CPU than a round trip across PCIe.
@@ -277,6 +327,10 @@ class XiaozhuguangMaskCleanupRepair:
                 finally:
                     # GPU helper scope has ended; release only unused allocator blocks.
                     torch.cuda.empty_cache()
+                if not use_gpu:
+                    # Some chunks may already be repaired. Restart from the input for CPU fallback.
+                    del values
+                    values = prepare_values()
             if not use_gpu:
                 values = self._repair_cpu(values, *options, ndi, check, tapered_corners)
         if (temporal_smooth_radius or smooth_geometry) and len(values) > 1:
@@ -288,10 +342,15 @@ class XiaozhuguangMaskCleanupRepair:
                     continue
                 segment = values[start:stop]
                 if smooth_geometry:
-                    self._smooth_geometry(segment, position_smoothing_frames, scale_smoothing_frames, ndi, check)
+                    self._smooth_geometry(segment, position_smoothing_frames, scale_smoothing_frames,
+                                          contour_smoothing_radius, ndi, check)
             if temporal_smooth_radius:
                 self._fill_missing_frames(values, boundaries, temporal_smooth_radius, ndi, check)
         if mask_binarize:
-            values = (values > float(mask_threshold)).astype(np.float32)
+            for frame in values:
+                check()
+                np.greater(frame, float(mask_threshold), out=frame)
+        else:
+            np.clip(values, 0, 1, out=values)
         check()
-        return (torch.from_numpy(np.clip(values, 0, 1)).to(dtype=mask.dtype),)
+        return (torch.from_numpy(values).to(dtype=mask.dtype),)

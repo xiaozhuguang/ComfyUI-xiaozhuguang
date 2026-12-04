@@ -2328,6 +2328,10 @@ function renderArrows() {
     app.canvas?.setDirty?.(true, false);
 }
 
+function isArrowRootCanvas() {
+    return !!app.graph && app.canvas?.graph === app.graph;
+}
+
 function drawArrowShapes(ctx) {
     // 绘制所有已完成形状
     for (let i = 0; i < arrows.length; i++) {
@@ -2517,6 +2521,7 @@ function setupPointerEvents() {
 
 // 双击画布关闭面板（或在贝塞尔绘制时完成曲线）
 function handleArrowDoubleClick(e) {
+    if (!isArrowRootCanvas()) return;
     if (!isArrowModeActive || !isDrawing || currentArrow?.type !== "bezier" ||
         currentArrow.points?.length < 2) return;
     const pts = currentArrow.points;
@@ -2571,7 +2576,7 @@ function setupLiteGraphArrowClick() {
 
     litegraphCanvas.addEventListener("pointerdown", (e) => {
         // 功能被设置开关关闭时不响应（覆盖层已隐藏，正常无箭头可命中，双保险）
-        if (!isArrowToolEnabled()) return;
+        if (!isArrowToolEnabled() || !isArrowRootCanvas()) return;
         if (arrowSettings.behindNodes && isNodeAtPointer(e)) return;
         if (isArrowModeActive) {
             if (!arrowSettings.behindNodes || arrowPointerId !== null) return;
@@ -2631,6 +2636,7 @@ function startShapeDrag(index, pos) {
 }
 
 function handlePointerDown(e) {
+    if (!isArrowRootCanvas()) return;
     // 右键结束贝塞尔曲线绘制
     if (e.button === 2 && isDrawing && currentArrow?.type === "bezier") {
         finishBezierDrawing();
@@ -2927,6 +2933,7 @@ function handlePointerDown(e) {
 }
 
 function handlePointerMove(e) {
+    if (!isArrowRootCanvas()) return;
     const rect = e.target.getBoundingClientRect();
     const screenX = e.clientX - rect.left;
     const screenY = e.clientY - rect.top;
@@ -3135,6 +3142,10 @@ function handlePointerMove(e) {
 }
 
 function handlePointerUp(e) {
+    if (!isArrowRootCanvas()) {
+        handlePointerCancel(e);
+        return;
+    }
     // 框选结束：选中框内所有形状
     if (_boxSelecting) {
         _boxSelecting = false;
@@ -3912,6 +3923,7 @@ function updateStyleSliders() {
 function toggleArrowMode() {
     // 功能被设置开关关闭时：快捷键 T / Escape 一律不响应
     if (!isArrowToolEnabled()) return;
+    if (!isArrowModeActive && !isArrowRootCanvas()) return;
     isArrowModeActive = !isArrowModeActive;
 
     if (isArrowModeActive) {
@@ -4347,6 +4359,7 @@ function setupPersistence() {
         const origSerialize = LGraph.prototype.serialize;
         LGraph.prototype.serialize = function () {
             const data = origSerialize.apply(this, arguments);
+            if (this !== app.graph) return data;
             if (!data.extra) data.extra = {};
             const arrowData = makeArrowExtraData();
             if (arrowData.arrows.length > 0) {
@@ -4509,6 +4522,7 @@ function setupPersistence() {
     if (LGraph && LGraph.prototype.configure) {
         const origConfigure = LGraph.prototype.configure;
         LGraph.prototype.configure = function (data) {
+            if (this !== app.graph) return origConfigure.apply(this, arguments);
             // BEFORE: 保存当前箭头到旧工作流（用缓存的引用，此时 activeWorkflow 可能已切换）
             try {
                 if (this._arrowWorkflow && arrows.length > 0) {
@@ -6518,6 +6532,7 @@ function hideToolbar() {
 
 function setupKeyboardShortcut() {
     document.addEventListener("keydown", (e) => {
+        if (!isArrowRootCanvas()) return;
         const activeEl = document.activeElement;
         const isTyping = activeEl && (
             (activeEl.tagName === "INPUT" && activeEl.type !== "range") ||
@@ -6720,6 +6735,13 @@ function patchCanvasArrowRedrawSync() {
         if (!isArrowToolEnabled() || overlayElement.style.display === "none") return;
 
         clearCanvas();
+        if (!isArrowRootCanvas()) {
+            if (isArrowModeActive) {
+                handlePointerCancel();
+                toggleArrowMode();
+            }
+            return;
+        }
         if (shouldSuppressStaleArrowFrame()) return;
         if (_arrowInstantShowPending) {
             _arrowInstantShowPending = false;
@@ -6772,7 +6794,7 @@ function getArrowCenter(arrow) {
  */
 function getArrowStartsInBounds(bounds) {
     const snapshots = [];
-    if (!bounds || arrows.length === 0) return snapshots;
+    if (!isArrowRootCanvas() || !bounds || arrows.length === 0) return snapshots;
     for (let i = 0; i < arrows.length; i++) {
         const arrow = arrows[i];
         const center = getArrowCenter(arrow);
@@ -6796,7 +6818,7 @@ function getArrowStartsInBounds(bounds) {
  * @param {number} dy - Y 偏移量
  */
 function applyArrowStarts(snapshots, dx, dy) {
-    if (!snapshots || snapshots.length === 0) return;
+    if (!isArrowRootCanvas() || !snapshots || snapshots.length === 0) return;
     for (const snap of snapshots) {
         const arrow = arrows[snap.index];
         if (!arrow) continue;

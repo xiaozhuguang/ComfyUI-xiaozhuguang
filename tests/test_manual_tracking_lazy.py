@@ -32,13 +32,16 @@ class ManualTrackingLazyTest(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(module), str(graph_path), "exec"), ns)
         self.ns = ns
 
-    def plan(self, preview=False):
+    def plan(self, preview=False, external=False):
         prompt = {
             "load": {"class_type": "Source", "inputs": {}},
             "track": {"class_type": "XZGManualTrackingLoadPreview" if preview else "VideoWatermarkDetector", "inputs": {"image": ["load", 0]}},
             "direct": {"class_type": "Source", "inputs": {}},
             "switch": {"class_type": "XiaozhuguangLazySwitch", "inputs": {"boolean": False, "ON_TRUE": ["track", 0], "ON_FALSE": ["direct", 0]}},
         }
+        if external:
+            prompt["mask"] = {"class_type": "Source", "inputs": {}}
+            prompt["track"]["inputs"]["external_mask"] = ["mask", 0]
         sorter = self.ns["TopologicalSort"](self.ns["DynamicPrompt"](prompt))
         sorter.is_cached = lambda _: False
         sorter.add_node("switch")
@@ -64,7 +67,11 @@ class ManualTrackingLazyTest(unittest.TestCase):
         sorter = self.plan(preview=True)
         self.assertIn("track", sorter.pendingNodes)
         self.assertIn("load", sorter.pendingNodes)
-        self.assertEqual(self.mapping["VideoWatermarkDetector"].INPUT_TYPES(), self.mapping["XZGManualTrackingLoadPreview"].INPUT_TYPES())
+        main = self.mapping["VideoWatermarkDetector"].INPUT_TYPES()
+        preview = self.mapping["XZGManualTrackingLoadPreview"].INPUT_TYPES()
+        preview.get("optional", {}).pop("mask_import_id", None)
+        preview.get("optional", {}).pop("mask_import_anchors", None)
+        self.assertEqual(main, preview)
 
 class PointsEditorLazyTest(ManualTrackingLazyTest):
     def setUp(self):
@@ -83,6 +90,25 @@ class CachedPreviewTest(unittest.TestCase):
         prompt = ns["DynamicPrompt"]({"track": {"class_type": "VideoWatermarkDetector", "inputs": {}}})
         self.assertTrue(ns["_is_intermediate_output"](prompt, "track"))
         self.assertFalse(fixture.mapping["VideoWatermarkDetector"].OUTPUT_NODE)
+
+    def test_only_explicit_import_schedules_connected_mask(self):
+        fixture = ManualTrackingLazyTest()
+        fixture.setUp()
+        main = fixture.mapping["VideoWatermarkDetector"]()
+        preview = fixture.mapping["XZGManualTrackingLoadPreview"]()
+        ordinary = fixture.plan(external=True)
+        ordinary.make_input_strong_link("switch", "ON_TRUE")
+        self.assertEqual(main.check_lazy_status(external_mask=None), [])
+        self.assertNotIn("mask", ordinary.pendingNodes)
+
+        explicit = fixture.plan(preview=True, external=True)
+        self.assertEqual(preview.check_lazy_status(), [])
+        self.assertNotIn("mask", explicit.pendingNodes)
+        requested = preview.check_lazy_status(mask_import_id="import")
+        self.assertEqual(requested, ["external_mask"])
+        explicit.make_input_strong_link("track", requested[0])
+        self.assertIn("mask", explicit.pendingNodes)
+        self.assertEqual(preview.check_lazy_status(mask_import_id="import", external_mask=object()), [])
 
 
 if __name__ == "__main__":

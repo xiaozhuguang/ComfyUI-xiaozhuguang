@@ -5,8 +5,17 @@ import { xzgT } from "./xzg_i18n.js";
 let copying = false;
 
 export async function xzgCopyFiles(filenames, kind, button, absToken = "") {
+    return copyClipboardRequest({ filenames, kind, abs_token: absToken }, button,
+        filenames.length && filenames.every(Boolean));
+}
+
+export async function xzgCopyMediaGroups(groups, button) {
+    return copyClipboardRequest({ groups }, button, groups.length > 0);
+}
+
+async function copyClipboardRequest(payload, button, hasMedia) {
     if (copying) return;
-    if (!filenames.length || filenames.some(name => !name)) {
+    if (!hasMedia) {
         app.extensionManager?.toast?.add({ severity: "warn", summary: xzgT("请先选择素材", "Select media first"), life: 2000 });
         return;
     }
@@ -16,7 +25,7 @@ export async function xzgCopyFiles(filenames, kind, button, absToken = "") {
         const response = await api.fetchApi("/xzg/clipboard/files", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ filenames, kind, abs_token: absToken }),
+            body: JSON.stringify(payload),
         });
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.ok || !result.copied) {

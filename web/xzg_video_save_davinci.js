@@ -611,8 +611,6 @@ app.registerExtension({
                 const prefixW = this.widgets?.find(w => w.name === "文件名前缀") || null;
                 const dateW = this.widgets?.find(w => w.name === "add_date_stamp") || null;
                 const timeW = this.widgets?.find(w => w.name === "add_time_stamp") || null;
-                this._xzgSaveWorkflowWidget = this.widgets?.find(w => w.name === "save_workflow") || null;
-                _hideVideoSettingWidget(this._xzgSaveWorkflowWidget);
                 this._xzgDefaultOutputWidget = defW;
                 this._xzgBaseDirWidget = baseW;
                 this._xzgPrefixCustomWidget = prefixW;

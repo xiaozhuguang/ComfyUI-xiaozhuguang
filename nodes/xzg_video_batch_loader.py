@@ -34,7 +34,7 @@ class XiaozhuguangVideoBatchLoader(XiaozhuguangVideoLoader):
         t = super().INPUT_TYPES()
         # Keep the queue index hidden while allowing each queued prompt to carry it.
         t.setdefault("hidden", {})["xzg_video_index"] = "STRING"
-        # 内存模式（低内存版功能并入）：标准=list+堆叠；低内存=预分配流式写入
+        # 保留已有工作流的内存模式选项，两种模式均逐帧写入输出缓冲。
         t["required"]["内存模式"] = (["标准", "低内存"], {"default": "标准"})
         # 把可见控件放在「帧数上限」之后，保持节点面板紧凑
         required = t["required"]

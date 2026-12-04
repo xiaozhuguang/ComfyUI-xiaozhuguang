@@ -69,6 +69,32 @@ class MaskProcessingTest(unittest.TestCase):
         self.assertLess(scaled[1].sum(), mask[1].sum())
         torch.testing.assert_close(centers(scaled), centers(mask))
 
+    def test_geometry_smoothing_keeps_subject_steady_when_a_speck_appears(self):
+        mask = torch.zeros(7, 96, 96)
+        mask[:, 36:60, 36:60] = 1
+        mask[3, 5, 90] = 1
+        subject = (slice(None), slice(24, 72), slice(24, 72))
+        for options in ({"position_smoothing_frames": 21}, {"scale_smoothing_frames": 53},
+                        {"position_smoothing_frames": 21, "scale_smoothing_frames": 53}):
+            with self.subTest(options=options):
+                output = self.process(mask, **options)
+                torch.testing.assert_close(output[subject], mask[subject], atol=0.08, rtol=0)
+                binary = self.process(mask, mask_binarize=True, **options)
+                torch.testing.assert_close(binary[subject], mask[subject])
+
+    def test_contour_smoothing_removes_a_flickering_edge_on_a_moving_subject(self):
+        mask = torch.zeros(7, 40, 80)
+        for index in (0, 1, 2, 3, 4, 6):
+            x = 4 + index * 7
+            mask[index, 10:30, x:x + 20] = 1
+        flicker = mask.clone()
+        flicker[2, 18:21, 38:41] = 1
+        torch.testing.assert_close(self.process(flicker, contour_smoothing_radius=0), flicker)
+        for radius in (1, 2):
+            with self.subTest(radius=radius):
+                output = self.process(flicker, contour_smoothing_radius=radius, mask_binarize=True)
+                torch.testing.assert_close(output, mask)
+
     def test_binary_only_and_exact_threshold(self):
         mask = torch.tensor([[[0., .3, .5, .51, 1.]]], dtype=torch.float64)
         output = self.process(mask, mask_binarize=True, mask_threshold=.5)

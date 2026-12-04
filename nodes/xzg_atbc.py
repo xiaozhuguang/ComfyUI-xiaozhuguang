@@ -35,6 +35,7 @@ class XiaozhuguangATBC:
                 "margin_percent": ("FLOAT", {"default": 10.0, "min": 0.0, "max": 100.0, "step": 1.0, "tooltip": "按遮罩外接框短边计算四边相同的像素边距，0关闭。自动比例以加边后的框确定宽高比，固定比例可能在某个方向额外留边。"}),
                 "position_smoothing_frames": ("INT", {"default": 21, "min": 1, "max": 240, "step": 1, "tooltip": "位置平滑的帧数，1关闭。平滑裁剪中心，也平滑人脸构图输出遮罩的中心。"}),
                 "scale_smoothing_frames": ("INT", {"default": 51, "min": 1, "max": 240, "step": 1, "tooltip": "缩放平滑的帧数，1关闭。平滑裁剪框大小，也平滑人脸构图输出遮罩的宽高。"}),
+                "contour_smoothing_radius": ("INT", {"default": 0, "min": 0, "max": 4, "step": 1, "tooltip": "计算裁剪框前，对齐相邻帧的输入遮罩并取中值，减少轮廓闪烁引起的裁剪跳动。数值为前后各取的帧数，0关闭。"}),
             }
         }
 
@@ -724,6 +725,7 @@ class XiaozhuguangATBC:
             infos[-1]["subject_box"] = subjects[i]
             subject = infos[-1]["subject_box"]
             infos[-1]["min_margin"] = margins[i] if subject is not None else min_margin
+            infos[-1]["box_grow_factor"] = factor
             if "output_valid_box" in valid_info:
                 infos[-1].update({key: valid_info[key] for key in ("source_valid_box", "output_valid_box")})
             outputs.append(torch.from_numpy(canvas))
@@ -748,7 +750,10 @@ class XiaozhuguangATBC:
     def crop_and_resize(self, image, resize_mode="Pillow Lanczos", mask=None, Box_grow_factor=1.0, kilopixels=1000.0, divisible_by=32, ratio="auto", startup_threshold=0.4, fill_color="#FFFFFF", mask_smooth=0.0, sum_mask=False, Box_grow_pixels=0, enable_crop=True, crop_mode="人脸构图", tracking_preference="稳定优先", tracking_scale="固定大小", alignment_mode="扩充", min_margin=None, margin_percent=10.0,
                         face_position_smoothing=DEFAULT_POSITION_SMOOTHING,
                         face_scale_smoothing=DEFAULT_SCALE_SMOOTHING,
-                        position_smoothing_frames=None, scale_smoothing_frames=None):
+                        position_smoothing_frames=None, scale_smoothing_frames=None,
+                        contour_smoothing_radius=0):
+        if type(contour_smoothing_radius) is not int or not 0 <= contour_smoothing_radius <= 4:
+            raise ValueError("ATBC · 高级：轮廓平滑必须是 0 到 4 的整数。")
         for frames in (position_smoothing_frames, scale_smoothing_frames):
             if frames is not None and (type(frames) is not int or not 1 <= frames <= 240):
                 raise ValueError("ATBC 平滑帧数必须为 1 到 240 的整数。")
@@ -763,15 +768,21 @@ class XiaozhuguangATBC:
             crop_mode = "逐帧裁剪"
         # The retired alignment argument is accepted for saved API prompts.
         alignment_mode = "扩充"
+        mask = self._normalize_mask_input(mask)
+        if (enable_crop and contour_smoothing_radius and mask is not None
+                and mask.ndim == 3 and 3 <= len(mask) == len(image)):
+            from .xzg_mask_cleanup_repair import XiaozhuguangMaskCleanupRepair
+
+            mask, = XiaozhuguangMaskCleanupRepair().execute(
+                mask=mask, cleanup_enabled=False, contour_smoothing_radius=contour_smoothing_radius)
         face_composition = crop_mode == "人脸构图"
         face_margin_percent = margin_percent if face_composition and min_margin is None else None
         if face_margin_percent is not None and enable_crop and not sum_mask and mask is not None:
             min_margin = 0
         if min_margin is None:
-            normalized = self._normalize_mask_input(mask)
             short_sides = []
-            if normalized is not None:
-                arrays = normalized.detach().cpu().numpy()
+            if mask is not None:
+                arrays = mask.detach().cpu().numpy()
                 if arrays.ndim == 2:
                     arrays = arrays[None]
                 for frame in arrays:
@@ -811,6 +822,9 @@ class XiaozhuguangATBC:
         for name, value in (("enable_crop", enable_crop), ("sum_mask", sum_mask)):
             if not isinstance(value, bool):
                 raise ValueError(f"ATBC · 高级：{name} 必须是布尔值，收到 {value!r}。")
+        # Older workflows can submit the numeric widget value as a string.
+        if isinstance(fill_color, str) and fill_color.strip() == "1":
+            fill_color = "#FFFFFF"
         if not isinstance(fill_color, str):
             raise ValueError(f"ATBC · 高级：fill_color 必须是颜色名称或十六进制字符串，收到 {fill_color!r}。")
         color_names = {"white", "black", "red", "green", "blue", "yellow", "cyan", "magenta", "orange", "pink", "purple", "gray", "grey"}
@@ -818,7 +832,6 @@ class XiaozhuguangATBC:
         if normalized_color not in color_names and not re.fullmatch(r"(?:[0-9a-f]{3}|[0-9a-f]{6})", normalized_color):
             raise ValueError(f"ATBC · 高级：无效填充颜色 {fill_color!r}，请输入支持的颜色名称或 #RGB/#RRGGBB。")
         resize_mode = "Pillow Lanczos"
-        mask = self._normalize_mask_input(mask)
         enable_crop = bool(enable_crop) and mask is not None
         if enable_crop and not sum_mask and crop_mode in ("视频稳定跟踪", "人脸构图"):
             return self._tracked_crop_and_resize(image, mask, Box_grow_factor, Box_grow_pixels,
@@ -924,6 +937,8 @@ class XiaozhuguangATBC:
             cropped_image, cropped_mask, info, target_width, target_height = frame
             info["alignment_mode"] = alignment_mode
             info["min_margin"] = min_margin
+            if enable_crop:
+                info["box_grow_factor"] = Box_grow_factor
             if not enable_crop:
                 height, width = cropped_image.shape[:2]
                 scale = math.sqrt(kilopixels * 1000 / (width * height))

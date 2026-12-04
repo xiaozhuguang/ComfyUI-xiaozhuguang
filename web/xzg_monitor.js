@@ -6,6 +6,7 @@ import { cloudLoad, cloudSave } from "./xzg_cloud_store.js";
 import { xzgT } from "./xzg_i18n.js";
 import { updateVramState } from "./xzg_vram.js";
 import { showRunAnalysisPicker } from "./xzg_monitor_analysis.js";
+import { orbAppearanceCss } from "./lib/xzg_orb_appearance.mjs";
 
 /**
  * 悬浮窗系统监控（xiaozhuguang）
@@ -474,39 +475,13 @@ html.xzg-monitor-subgraph #xzg-run-timer-menu-btn{display:none!important;}
 .xzg-run-time .xzg-lcd-colon i{width:3px;height:3px;border-radius:1px;background:var(--xzg-timer-color,#DCC85B);box-shadow:0 0 4px var(--xzg-timer-glow-strong,rgba(220,200,91,.6));animation:xzg-lcd-blink 1s steps(1,end) infinite;}
 @keyframes xzg-lcd-blink{50%{opacity:0}}
 #xzg-float.xzg-orb{width:var(--xzg-orb-size,88px);height:var(--xzg-orb-size,88px);max-width:none;
-  border-radius:50%;display:flex;align-items:center;justify-content:center;overflow:visible;
-  background:radial-gradient(circle at 32% 26%,rgba(255,255,255,.24),transparent 34%),
-    radial-gradient(circle at 50% 58%,rgba(38,43,55,.98),rgba(16,18,24,.96) 72%);
-  border:1px solid rgba(255,255,255,.24);box-shadow:0 8px 28px rgba(0,0,0,.48),inset 0 1px 3px rgba(255,255,255,.12);
-  isolation:isolate;}
-#xzg-float.xzg-orb::before,#xzg-float.xzg-orb::after{content:"";position:absolute;inset:-3px;border-radius:50%;
-  pointer-events:none;z-index:-1;}
-#xzg-float.xzg-orb::before{padding:2px;inset:-2px;
-  background:conic-gradient(from 0deg,#ff5ce5,#8d67ff,#42d9ff,#56f0b2,#ffe66d,#ff8b5c,#ff5ce5);
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
-  -webkit-mask-composite:xor;mask-composite:exclude;
-  filter:blur(.2px);animation:xzg-orb-rainbow 5s linear infinite;}
-#xzg-float.xzg-orb::after{inset:-8px;
-  background:conic-gradient(from 40deg,rgba(255,92,229,.48),rgba(141,103,255,.35),rgba(66,217,255,.42),rgba(86,240,178,.34),rgba(255,230,109,.38),rgba(255,139,92,.42),rgba(255,92,229,.48));
-  filter:blur(11px);opacity:.48;animation:xzg-orb-aura 3.2s ease-in-out infinite alternate;}
-@keyframes xzg-orb-rainbow{to{transform:rotate(360deg);}}
-@keyframes xzg-orb-aura{from{opacity:.30;transform:scale(.96) rotate(0deg)}to{opacity:.64;transform:scale(1.06) rotate(18deg)}}
-#xzg-float.xzg-orb.xzg-anim-off::before,#xzg-float.xzg-orb.xzg-anim-off::after{display:none;}
-#xzg-float.xzg-orb.xzg-anim-pulse::before{background:conic-gradient(#6b7cff,#62d9ff,#b36cff,#ff79b7,#6b7cff);animation:xzg-orb-rainbow 3.8s linear infinite;}
-#xzg-float.xzg-orb.xzg-anim-pulse::after{background:radial-gradient(circle,#a779ff55,transparent 68%);animation:xzg-orb-aura 1.7s ease-in-out infinite alternate;}
-#xzg-float.xzg-orb.xzg-anim-scan::before{inset:-3px;padding:2px;background:conic-gradient(from 0deg,transparent 0 72%,#60eaff 82%,#a87cff 91%,transparent 100%);animation:xzg-orb-rainbow 2.1s linear infinite;}
-#xzg-float.xzg-orb.xzg-anim-scan::after{inset:-9px;background:conic-gradient(from 0deg,transparent 0 70%,#56dcff70 84%,#a568ff44 95%,transparent 100%);animation:xzg-orb-rainbow 2.1s linear infinite;filter:blur(8px);}
-#xzg-float.xzg-orb.xzg-anim-ripple::before{inset:-3px;padding:2px;background:conic-gradient(#52dfff,#8972ff,#ff66bd,#52dfff);animation:xzg-orb-rainbow 7s linear infinite;}
-#xzg-float.xzg-orb.xzg-anim-ripple::after{inset:-5px;background:transparent;border:2px solid rgba(109,206,255,.58);animation:xzg-orb-ripple 2s ease-out infinite;filter:none;}
-#xzg-float.xzg-orb.xzg-anim-blackhole{background:radial-gradient(circle at 50% 58%,rgba(18,20,29,.98),rgba(5,6,12,.98) 72%);}
-#xzg-float.xzg-orb.xzg-anim-blackhole::before{inset:-2px;padding:2px;background:conic-gradient(from 0deg,#110b22,#f0a54e,#fff0bd,#783dca,#1b4a80,#f5a94e,#110b22);animation:xzg-orb-rainbow 3.8s linear infinite;}
-#xzg-float.xzg-orb.xzg-anim-blackhole::after{display:none;}
-@keyframes xzg-orb-ripple{0%{transform:scale(.92);opacity:.65}100%{transform:scale(1.34);opacity:0}}
+  border-radius:50%;display:flex;align-items:center;justify-content:center;overflow:visible;}
+${orbAppearanceCss("#xzg-float.xzg-orb")}
 @keyframes xzg-orb-pulse-soft{from{transform:scale(.96);opacity:.28}to{transform:scale(1.1);opacity:.7}}
 #xzg-float.xzg-orb.xzg-anim-pulse{animation:xzg-orb-pulse-soft 1.7s ease-in-out infinite alternate;}
 #xzg-float.xzg-orb.xzg-orb-timer.xzg-no-timer-pulse.xzg-anim-pulse{animation:none;}
 #xzg-float.xzg-orb .xzg-orb-value{animation:none;text-shadow:0 1px 2px rgba(0,0,0,.72);}
-@media(prefers-reduced-motion:reduce){#xzg-float.xzg-orb::before,#xzg-float.xzg-orb::after,#xzg-float.xzg-orb .xzg-orb-value{animation:none!important}}
+@media(prefers-reduced-motion:reduce){#xzg-float.xzg-orb .xzg-orb-value{animation:none!important}}
 #xzg-float.xzg-orb .xzg-bd{padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;}
 #xzg-float.xzg-orb #xzg-stats{width:100%;height:100%;display:flex;align-items:center;justify-content:center;}
 #xzg-float.xzg-orb.xzg-orb-timer .xzg-bd{position:relative;display:flex;align-items:center;justify-content:center;}
@@ -3291,7 +3266,7 @@ function revealXiaozhuguangSettings(attempt = 0) {
 }
 
 /**
- * 固定右上角功能区按钮顺序：缩放定位 → 快剪 → CPU/GPU 监测 → xzglogo。
+ * 固定右上角功能区按钮顺序：缩放定位 → 快剪 → CPU/GPU 监测 → 媒体复制 → xzglogo。
  * 幂等：按 ID 顺序把这些按钮移到容器末尾连续排列，不受各按钮开关状态/注入时序影响。
  * 作为 window 全局单例定义一次，多个文件复用；关闭任一按钮后调用即可保持剩余按钮顺序固定。
  */
@@ -3302,6 +3277,7 @@ if (!window.XZGOrderTopMenuButtons) {
       "xzg-viewport-lock-btn-v4",   // 缩放定位
       "xzg-quick-edit-btn",         // 快剪
       "xzg-monitor-menu-btn",       // CPU/GPU 监测
+      "xzg-workflow-media-btn",     // 工作流媒体复制
       "xzg-theme-menu-btn",         // xzglogo
     ];
     for (const id of ORDER) {

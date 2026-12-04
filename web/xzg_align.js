@@ -148,15 +148,18 @@ app.registerExtension({
         let colorMenu = null;
         let colorMenuOpen = false;
         let centerDrag = null;
+        let rightPressTime = null;
         let wasCenterDrag = false; // 中心拖动后抑制误触 click
         let dirArrow = null;
         let pressRing = null;
         let pressTimer = null;
         let successRAF = null;
         let autoArrangeMenu = null;
+        let hiddenCanvasLinks = null;
         let pressStartTime = 0;
         const DRAG_THRESHOLD = 60;
         const LONG_PRESS_MS = 1500;
+        const NODE_MOVE_DURATION_MS = 1500;
 
         // --- 辅助函数 ---
         function getSelectedNodes() {
@@ -199,24 +202,6 @@ app.registerExtension({
         }
 
         // --- 6个线对齐功能 ---
-        function alignColumnsVertically(columns, anchorRatio) {
-            const anchorColumn = columns[0];
-            const top = Math.min(...anchorColumn.map(node => node.pos[1]));
-            const bottom = Math.max(...anchorColumn.map(node => node.pos[1] + node.size[1]));
-            const anchorY = top + (bottom - top) * anchorRatio;
-            beginChange();
-            for (const column of columns) {
-                const height = column.reduce((sum, node) => sum + node.size[1], 0)
-                    + (column.length - 1) * V_GAP;
-                let y = anchorY - height * anchorRatio;
-                for (const node of column) {
-                    node.pos[1] = y;
-                    y += node.size[1] + V_GAP;
-                }
-            }
-            endChange();
-        }
-
         function alignLeft() {
             alignHorizontal(0);
         }
@@ -395,11 +380,105 @@ app.registerExtension({
             endChange();
         }
 
-        function autoArrange() {
+        function gatherConnectedNodes(anchors) {
+            const graph = app.canvas.graph;
+            const links = graph.links;
+            const getLink = id => links?.get?.(id) ?? links?.[id];
+            const selected = new Set(anchors);
+            const upstream = new Set();
+            const downstream = new Set();
+            for (const anchor of anchors) {
+                for (const input of anchor.inputs ?? []) {
+                    const link = input?.link == null ? null : getLink(input.link);
+                    const node = link && graph.getNodeById(link.origin_id);
+                    if (node && !selected.has(node)) upstream.add(node);
+                }
+                for (const output of anchor.outputs ?? []) {
+                    for (const id of output?.links ?? []) {
+                        const link = getLink(id);
+                        const node = link && graph.getNodeById(link.target_id);
+                        if (node && !selected.has(node)) downstream.add(node);
+                    }
+                }
+            }
+            for (const node of upstream) downstream.delete(node);
+            if (!upstream.size && !downstream.size) return false;
+
+            const leftEdge = Math.min(...anchors.map(node => node.pos[0]));
+            const rightEdge = Math.max(...anchors.map(node => node.pos[0] + node.size[0]));
+            const top = Math.min(...anchors.map(node => node.pos[1]));
+            const bottom = Math.max(...anchors.map(node => node.pos[1] + node.size[1]));
+            const centerY = (top + bottom) / 2;
+            const moves = [];
+            for (const [neighbors, left] of [[upstream, true], [downstream, false]]) {
+                if (!neighbors.size) continue;
+                const column = [...neighbors].sort((a, b) => a.pos[1] - b.pos[1]);
+                const height = column.reduce((sum, node) => sum + node.size[1], 0)
+                    + (column.length - 1) * V_GAP;
+                let y = centerY - height / 2;
+                for (const node of column) {
+                    const x = left
+                        ? leftEdge - H_GAP - node.size[0]
+                        : rightEdge + H_GAP;
+                    const [startX, startY] = node.pos;
+                    if (startX !== x || startY !== y) moves.push({ node, startX, startY, x, y });
+                    y += node.size[1] + V_GAP;
+                }
+            }
+            if (!moves.length) return false;
+            animateNodeMoves(moves, NODE_MOVE_DURATION_MS);
+            return true;
+        }
+
+        function animateNodeMoves(moves, duration) {
+            const canvas = app.canvas;
+            const graph = canvas.graph;
+            const listeners = new AbortController();
+            const startTime = performance.now();
+            let frame;
+            function finish() {
+                cancelAnimationFrame(frame);
+                listeners.abort();
+                for (const { node, x, y, width } of moves) {
+                    node.pos[0] = x;
+                    node.pos[1] = y;
+                    if (width !== undefined) node.size[0] = width;
+                }
+                graph.afterChange();
+                canvas.draw(true, true);
+            }
+            function animate(now) {
+                const progress = Math.min(1, (now - startTime) / duration);
+                if (progress === 1 || canvas.graph !== graph) {
+                    finish();
+                    return;
+                }
+                const eased = 1 - (1 - progress) ** 3;
+                for (const { node, startX, startY, startWidth, x, y, width } of moves) {
+                    node.pos[0] = startX + (x - startX) * eased;
+                    node.pos[1] = startY + (y - startY) * eased;
+                    if (width !== undefined) node.size[0] = startWidth + (width - startWidth) * eased;
+                }
+                canvas.draw(true, true);
+                frame = requestAnimationFrame(animate);
+            }
+            graph.beforeChange();
+            if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                finish();
+            } else {
+                const options = { capture: true, signal: listeners.signal };
+                window.addEventListener("pointerdown", finish, options);
+                window.addEventListener("keydown", finish, options);
+                window.addEventListener("blur", finish, options);
+                frame = requestAnimationFrame(animate);
+            }
+        }
+
+        function planAutoArrange() {
             const nodes = getSelectedNodes();
             if (nodes.length < 2) return;
             const widths = new Map(nodes.map(node => [node, node.size[0]]));
-            beginChange();
+            const graph = app.canvas.graph;
 
             const nodeMap = new Map();
             nodes.forEach(n => nodeMap.set(n.id, n));
@@ -415,7 +494,7 @@ app.registerExtension({
                 if (!n.inputs) return;
                 n.inputs.forEach((inp) => {
                     if (!inp || inp.link == null) return;
-                    const link = app.graph.links[inp.link];
+                    const link = graph.links?.get?.(inp.link) ?? graph.links?.[inp.link];
                     if (!link) return;
                     const srcId = link.origin_id;
                     if (nodeMap.has(srcId) && srcId !== n.id) {
@@ -458,7 +537,6 @@ app.registerExtension({
             const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
             const anchor = getTopmost(layers.get(sortedDepths[0]));
             const startY = anchor.pos[1];
-            let x = anchor.pos[0];
 
             // 保留原有上下顺序，只有交换相邻节点能减少列间交叉时才换位。
             const layerOrder = new Map();
@@ -500,34 +578,41 @@ app.registerExtension({
             }
 
             const columns = sortedDepths.map(d => layers.get(d));
-            placeColumns(columns, widths, x, startY);
-            endChange();
-            return { columns, widths, inputsOf, outputsOf };
+            return { columns, widths, inputsOf, outputsOf, x: anchor.pos[0], startY };
         }
 
-        function placeColumns(columns, widths, x, startY) {
-            for (const column of columns) {
+        function planColumns({ columns, widths, x, startY }, anchorRatio = 0) {
+            const moves = [];
+            const heights = columns.map(column => column.reduce((sum, node) => sum + node.size[1], 0)
+                + (column.length - 1) * V_GAP);
+            const anchorHeight = heights[0];
+            for (const [index, column] of columns.entries()) {
                 const width = Math.max(...column.map(node => widths.get(node)));
-                let y = startY;
+                let y = startY + (anchorHeight - heights[index]) * anchorRatio;
                 for (const node of column) {
-                    node.pos[0] = x;
-                    node.pos[1] = y;
-                    node.size[0] = width;
+                    moves.push({ node, x, y, width });
                     y += node.size[1] + V_GAP;
                 }
                 x += width + H_GAP;
             }
+            return moves;
         }
 
-        function balanceColumnHeights({ columns, widths, inputsOf, outputsOf }) {
+        function animateColumnLayout(moves) {
+            for (const move of moves) {
+                const { node } = move;
+                [move.startX, move.startY] = node.pos;
+                move.startWidth = node.size[0];
+            }
+            animateNodeMoves(moves, NODE_MOVE_DURATION_MS);
+        }
+
+        function balanceColumnHeights({ columns, inputsOf, outputsOf }) {
             const columnOf = new Map();
             const heights = columns.map((column, index) => {
                 for (const node of column) columnOf.set(node.id, index);
                 return column.reduce((height, node) => height + node.size[1] + V_GAP, 0) - V_GAP;
             });
-            const x = columns[0][0].pos[0];
-            const y = columns[0][0].pos[1];
-            let changed = false;
 
             while (true) {
                 let best = null;
@@ -589,7 +674,6 @@ app.registerExtension({
                 columnOf.set(node.id, to);
                 heights[from] -= height;
                 heights[to] += height;
-                changed = true;
             }
 
             const typicalHeight = heights.slice().sort((a, b) => a - b)[Math.floor((heights.length - 1) / 2)];
@@ -619,17 +703,12 @@ app.registerExtension({
                 }
                 if (split) {
                     balancedColumns.push(column.slice(0, split), column.slice(split));
-                    changed = true;
                 } else {
                     balancedColumns.push(column);
                 }
             }
 
-            if (!changed) return;
-            beginChange();
-            columns.splice(0, columns.length, ...balancedColumns);
-            placeColumns(columns, widths, x, y);
-            endChange();
+            return balancedColumns;
         }
 
         // --- 主题颜色应用 ---
@@ -1303,8 +1382,7 @@ app.registerExtension({
         }
 
         function executeAction(htype, hkey) {
-            if (!htype) { closeTianPanel(); return; }
-            if (getSelectedNodes().length < 2) { closeTianPanel(); return; }
+            if (!htype || getSelectedNodes().length < 2) return;
             if (htype === "line") {
                 const fn = ALIGN_FN[hkey];
                 if (fn) fn();
@@ -1314,7 +1392,6 @@ app.registerExtension({
             } else if (htype === "center") {
                 centerSameSize();
             }
-            closeTianPanel();
         }
 
         // --- 构建面板 ---
@@ -1620,7 +1697,7 @@ app.registerExtension({
                 pressRing.setAttribute("stroke-dashoffset", circumference * (1 - progress));
                 pressRing.style.filter = `drop-shadow(0 0 ${4 + progress * 6}px ${hexToRgba(THEME_COLOR, 0.6 + progress * 0.4)})`;
             }
-            function playSuccessAnimation() {
+            function playSuccessAnimation(action) {
                 if (successRAF) cancelAnimationFrame(successRAF);
                 const startTime = performance.now();
                 const duration = 300;
@@ -1639,9 +1716,7 @@ app.registerExtension({
                         successRAF = requestAnimationFrame(tick);
                     } else {
                         successRAF = null;
-                        const layout = autoArrange();
-                        if (layout) showAutoArrangeMenu(layout);
-                        else closeTianPanel();
+                        action?.();
                     }
                 }
                 successRAF = requestAnimationFrame(tick);
@@ -1674,9 +1749,21 @@ app.registerExtension({
                 pressRAF = requestAnimationFrame(tick);
                 pressTimer = setTimeout(() => {
                     if (centerDrag && centerDrag.active && !centerDrag.dragging) {
+                        const { anchors } = centerDrag;
                         cancelLongPress();
-                        centerDrag = null;
-                        playSuccessAnimation();
+                        if (anchors) {
+                            centerDrag.completed = true;
+                            const selection = new Set(getSelectedNodes());
+                            if (selection.size === anchors.length && anchors.every(node => selection.has(node))
+                                && gatherConnectedNodes(anchors)) {
+                                playSuccessAnimation();
+                            }
+                        } else {
+                            centerDrag = null;
+                            playSuccessAnimation(() => {
+                                if (getSelectedNodes().length >= 2) showAutoArrangeMenu();
+                            });
+                        }
                     }
                 }, LONG_PRESS_MS);
             }
@@ -1701,6 +1788,13 @@ app.registerExtension({
                     centerDrag.lastDy = dy;
 
                     const dist = Math.hypot(dx, dy);
+                    if (centerDrag.anchors) {
+                        if (dist >= 5 && !centerDrag.completed) {
+                            centerDrag.dragging = true;
+                            cancelLongPress();
+                        }
+                        return;
+                    }
                     // 超过轻微移动阈值才显示尺子（区分单击和拖拽）
                     if (dist >= 5) {
                         if (!centerDrag.dragging) {
@@ -1719,17 +1813,33 @@ app.registerExtension({
                 setHover(r.type, r.key);
             });
             overlay.addEventListener("mouseleave", () => {
+                if (centerDrag?.anchors && !centerDrag.completed) {
+                    centerDrag.dragging = true;
+                    cancelLongPress();
+                }
                 if (centerDrag && centerDrag.active) return;
                 setHover(null, null);
             });
             overlay.addEventListener("mousedown", (e) => {
-                if (e.button !== 0 || successRAF) return;
+                wasCenterDrag = false;
+                if ((e.button !== 0 && e.button !== 2) || successRAF || centerDrag) return;
                 if (colorMenuOpen) { hideColorMenu(); return; }
-                const { x, y } = getLocal(e);
-                if (isInCenter(x, y)) {
+                if (e.button === 2) {
                     e.preventDefault();
                     e.stopPropagation();
-                    centerDrag = { startX: x, startY: y, active: true, dragging: false };
+                    rightPressTime = e.timeStamp;
+                }
+                const { x, y } = getLocal(e);
+                if (isInCenter(x, y)) {
+                    const nodes = getSelectedNodes();
+                    if (e.button === 2 && nodes.length === 0) return;
+                    if (e.button === 0 && nodes.length < 2) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    centerDrag = {
+                        startX: x, startY: y, active: true, dragging: false, button: e.button,
+                        anchors: e.button === 2 ? nodes : null,
+                    };
                     setHover("center", "center");
                     startLongPress();
                 }
@@ -1747,8 +1857,26 @@ app.registerExtension({
                 const r = hitTest(x, y);
                 executeAction(r.type, r.key);
             });
-            document.addEventListener("mouseup", () => {
-                if (centerDrag && centerDrag.active) {
+            document.addEventListener("mouseup", (e) => {
+                if (e.button === 2) {
+                    const startedAt = rightPressTime;
+                    rightPressTime = null;
+                    if (startedAt === null) return;
+
+                    const completed = centerDrag?.completed;
+                    const dragging = centerDrag?.dragging;
+                    if (centerDrag?.anchors) {
+                        centerDrag = null;
+                        if (!completed) cancelLongPress();
+                    }
+                    setHover(null, null);
+                    if (!completed && !dragging && e.timeStamp - startedAt < LONG_PRESS_MS
+                        && overlay.contains(e.target)) {
+                        showColorMenu(e.clientX, e.clientY);
+                    }
+                    return;
+                }
+                if (centerDrag && centerDrag.active && e.button === centerDrag.button) {
                     cancelLongPress();
 
                     if (centerDrag.dragging) {
@@ -1770,25 +1898,24 @@ app.registerExtension({
                         wasCenterDrag = true;
                         centerDrag = null;
                         if (dirArrow) dirArrow.setAttribute("opacity", "0");
-                        closeTianPanel();
+                        setHover(null, null);
                     } else {
-                        // 没有拖拽，是短按（未达2秒）→ 不执行任何操作
+                        // 左键短按不执行操作
                         centerDrag = null;
                         setHover(null, null);
                     }
                 }
             });
+            window.addEventListener("blur", () => {
+                rightPressTime = null;
+                if (!centerDrag?.anchors) return;
+                centerDrag = null;
+                cancelLongPress();
+                setHover(null, null);
+            });
             overlay.addEventListener("contextmenu", (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                if (successRAF) return;
-                if (centerDrag && centerDrag.active) {
-                    cancelLongPress();
-                    centerDrag = null;
-                    if (dirArrow) dirArrow.setAttribute("opacity", "0");
-                }
-                setHover(null, null);
-                showColorMenu(e.clientX, e.clientY);
             });
 
             tianPanel.appendChild(overlay);
@@ -1803,7 +1930,7 @@ app.registerExtension({
             style.setProperty("--xzg-align-hover", hexToRgba(THEME_COLOR, 0.24));
         }
 
-        function showAutoArrangeMenu(layout) {
+        function showAutoArrangeMenu() {
             autoArrangeMenu = document.createElement("div");
             autoArrangeMenu.id = "xzg-auto-arrange-menu";
             autoArrangeMenu.style.cssText = `
@@ -1814,18 +1941,18 @@ app.registerExtension({
             updateThemeColors();
             applyAutoArrangeMenuTheme();
             const actions = [
-                ["高度居中", () => alignColumnsVertically(layout.columns, 0.5)],
-                ["顶部对齐", () => alignColumnsVertically(layout.columns, 0)],
-                ["底部对齐", () => alignColumnsVertically(layout.columns, 1)],
-                ["均衡列高", () => balanceColumnHeights(layout)],
+                ["高度居中", layout => planColumns(layout, 0.5)],
+                ["顶部对齐", layout => planColumns(layout)],
+                ["底部对齐", layout => planColumns(layout, 1)],
+                ["均衡列高", layout => planColumns({ ...layout, columns: balanceColumnHeights(layout) })],
             ];
             for (const [label, action] of actions) {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.textContent = label;
                 button.addEventListener("click", () => {
-                    action();
-                    closeTianPanel();
+                    const layout = planAutoArrange();
+                    if (layout) animateColumnLayout(action(layout));
                 });
                 autoArrangeMenu.appendChild(button);
             }
@@ -1852,26 +1979,74 @@ app.registerExtension({
             shortcutHint.style.color = THEME_COLOR;
         }
 
+        let lastMousePosition = null;
+        function trackMousePosition(event) {
+            if (event.pointerType === "mouse") {
+                lastMousePosition = { x: event.clientX, y: event.clientY };
+            }
+        }
+
+        function hideCanvasLinks() {
+            const canvas = app.canvas;
+            const hiddenMode = globalThis.LiteGraph?.HIDDEN_LINK;
+            if (!canvas || hiddenMode == null || canvas.links_render_mode == null || hiddenCanvasLinks) return;
+            hiddenCanvasLinks = { canvas, previousMode: canvas.links_render_mode, hiddenMode };
+            canvas.links_render_mode = hiddenMode;
+            canvas.setDirty(true, true);
+        }
+
+        function restoreCanvasLinks() {
+            if (!hiddenCanvasLinks) return;
+            const { canvas, previousMode, hiddenMode } = hiddenCanvasLinks;
+            hiddenCanvasLinks = null;
+            if (canvas.links_render_mode !== hiddenMode) return;
+            canvas.links_render_mode = previousMode;
+            canvas.setDirty(true, true);
+        }
+
+        function positionTianPanel() {
+            const viewport = document.documentElement;
+            tianPanel.style.transform = "none";
+            const { width, height } = tianPanel.getBoundingClientRect();
+            const scale = Math.min(1, viewport.clientWidth / width, viewport.clientHeight / height);
+            const clampCenter = (position, viewportSize, panelSize) => {
+                const halfSize = panelSize * scale / 2;
+                return Math.min(viewportSize - halfSize, Math.max(halfSize, position ?? viewportSize / 2));
+            };
+            tianPanel.style.left = `${clampCenter(lastMousePosition?.x, viewport.clientWidth, width)}px`;
+            tianPanel.style.top = `${clampCenter(lastMousePosition?.y, viewport.clientHeight, height)}px`;
+            tianPanel.style.marginLeft = `-${width / 2}px`;
+            tianPanel.style.marginTop = `-${height / 2}px`;
+            tianPanel.style.transform = `scale(${scale})`;
+            return scale;
+        }
+
         function openTianPanel(fromSelection = false) {
             buildTianPanel();
             setHover(null, null);
             updateShortcutHint();
             tianPanel.toggleAttribute("data-selection-open", fromSelection);
-            tianPanel.style.left = fromSelection ? "auto" : "50%";
-            tianPanel.style.top = fromSelection ? "auto" : "50%";
+            tianPanel.style.left = "auto";
+            tianPanel.style.top = "auto";
             tianPanel.style.right = fromSelection ? "16px" : "auto";
             tianPanel.style.bottom = fromSelection ? "72px" : "auto";
-            tianPanel.style.marginLeft = fromSelection ? "0" : `-${TIAN_SIZE / 2}px`;
-            tianPanel.style.marginTop = fromSelection ? "0" : `-${TIAN_SIZE / 2}px`;
+            tianPanel.style.marginLeft = "0";
+            tianPanel.style.marginTop = "0";
             tianPanel.style.transformOrigin = fromSelection ? "bottom right" : "center";
             tianPanel.style.transform = fromSelection ? "scale(0.35)" : "none";
             tianPanel.style.pointerEvents = fromSelection ? "none" : "";
             tianPanel.style.display = "block";
             tianIsOpen = true;
             tianOpenedFromSelection = fromSelection;
+            if (!fromSelection) {
+                const scale = positionTianPanel();
+                hideCanvasLinks();
+                return scale;
+            }
         }
         function closeTianPanel() {
             if (!tianPanel) return;
+            restoreCanvasLinks();
             panelTransition?.cancel();
             panelTransition = null;
             if (successRAF) { cancelAnimationFrame(successRAF); successRAF = null; }
@@ -1883,27 +2058,30 @@ app.registerExtension({
             hoveredType = null;
             hoveredKey = null;
             centerDrag = null;
+            rightPressTime = null;
             if (dirArrow) dirArrow.setAttribute("opacity", "0");
             if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
             if (pressRing) pressRing.setAttribute("opacity", "0");
             hideColorMenu();
         }
         function toggleTianPanel() {
-            const openCentered = !tianIsOpen || tianOpenedFromSelection;
+            const openFullPanel = !tianIsOpen || tianOpenedFromSelection;
             const start = tianOpenedFromSelection && !window.matchMedia("(prefers-reduced-motion: reduce)").matches
                 ? tianPanel.getBoundingClientRect() : null;
             if (tianIsOpen) closeTianPanel();
-            if (!openCentered || getSelectedNodes().length < 2) return;
-            openTianPanel();
-            if (!start) return;
+            if (!openFullPanel || getSelectedNodes().length === 0) return;
+            const endScale = openTianPanel();
+            const viewport = document.documentElement;
+            if (!start || start.left < 0 || start.top < 0
+                || start.right > viewport.clientWidth || start.bottom > viewport.clientHeight) return;
 
             const end = tianPanel.getBoundingClientRect();
             const dx = start.left + start.width / 2 - end.left - end.width / 2;
             const dy = start.top + start.height / 2 - end.top - end.height / 2;
-            const scale = start.width / end.width;
+            const scale = start.width / end.width * endScale;
             panelTransition = tianPanel.animate([
                 { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
-                { transform: "translate(0, 0) scale(1)" },
+                { transform: `translate(0, 0) scale(${endScale})` },
             ], { duration: 260, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" });
         }
 
@@ -1914,10 +2092,10 @@ app.registerExtension({
             const changed = selection.size !== previousSelection.size
                 || [...selection].some(node => !previousSelection.has(node));
             previousSelection = selection;
-            if (!changed) return;
+            if (!changed || (tianIsOpen && !tianOpenedFromSelection)) return;
             if (selection.size < 2) {
-                if (tianIsOpen) closeTianPanel();
-            } else if (!tianIsOpen || tianOpenedFromSelection) {
+                if (tianOpenedFromSelection) closeTianPanel();
+            } else {
                 if (tianIsOpen) closeTianPanel();
                 openTianPanel(true);
             }
@@ -1951,6 +2129,14 @@ app.registerExtension({
             },
         });
         alignmentEnabled = app.ui?.settings?.getSettingValue?.(ALIGN_ENABLED_SETTING) !== false;
+        document.addEventListener("pointermove", trackMousePosition, true);
+        document.addEventListener("pointerdown", trackMousePosition, true);
+        window.addEventListener("resize", () => {
+            if (!tianIsOpen || tianOpenedFromSelection) return;
+            panelTransition?.cancel();
+            panelTransition = null;
+            positionTianPanel();
+        });
         document.addEventListener("pointerup", queueSelectionCheck, true);
         document.addEventListener("keyup", queueSelectionCheck, true);
 
@@ -1964,7 +2150,7 @@ app.registerExtension({
             const shiftMatch = e.shiftKey === SHORTCUT.shift;
             const metaMatch = e.metaKey === SHORTCUT.meta;
             if (keyMatch && altMatch && ctrlMatch && shiftMatch && metaMatch && SHORTCUT.key) {
-                if (!tianIsOpen && getSelectedNodes().length < 2) return;
+                if (!tianIsOpen && getSelectedNodes().length === 0) return;
                 e.preventDefault();
                 e.stopPropagation();
                 if (!e.repeat) toggleTianPanel();
@@ -1981,15 +2167,27 @@ app.registerExtension({
             }
         });
 
-        // 点击外部关闭
+        // 点击外部关闭配色菜单，点击空白画布关闭对齐面板。
         document.addEventListener("pointerdown", (e) => {
-            if (colorMenuOpen) {
-                if (e.target.closest("#xzg-tian-color-menu")) return;
-                hideColorMenu();
-                return;
+            if (colorMenuOpen && !colorMenu?.contains(e.target)) hideColorMenu();
+        }, true);
+
+        document.addEventListener("click", (e) => {
+            const canvas = app.canvas;
+            if (!tianIsOpen || e.button !== 0 || e.target !== canvas?.canvas) return;
+            let point = canvas.convertEventToCanvasCoordinates?.(e)
+                ?? canvas.convertEventToCanvasOffset?.(e);
+            if (!point && canvas.ds?.scale) {
+                const rect = canvas.canvas.getBoundingClientRect();
+                const { scale, offset } = canvas.ds;
+                point = [(e.clientX - rect.left) / scale - offset[0],
+                    (e.clientY - rect.top) / scale - offset[1]];
             }
-            if (!tianIsOpen) return;
-            if (e.target.closest("#xzg-tian-panel")) return;
+            if (!point) return;
+            const [x, y] = point;
+            const graph = canvas.graph;
+            if (canvas.getNodeAtPosition?.(x, y) || canvas.getNodeAtPos?.(x, y)
+                || graph?.getNodeOnPos?.(x, y) || graph?.getGroupOnPos?.(x, y)) return;
             closeTianPanel();
         }, true);
 

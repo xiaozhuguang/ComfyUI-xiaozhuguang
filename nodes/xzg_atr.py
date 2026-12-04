@@ -160,9 +160,31 @@ class XiaozhuguangATR:
             padded[..., -margin:, :] = 0
         return padded
 
+    @staticmethod
+    def _crop_restore_mask(mask, info, processed_shape):
+        """Extract an original-space mask or identify a mask in ATBC output space."""
+        shape = mask.shape[-2:]
+        if shape == tuple(reversed(info.get("output_size", ()))):
+            return mask, True
+        if shape != tuple(reversed(info["original_image_size"])):
+            return mask, shape == processed_shape
+
+        x0, y0, x1, y1 = info["original_coords"]
+        left, top, right, bottom = info["pad_info"]
+        if left or top or right or bottom:
+            if isinstance(mask, torch.Tensor):
+                mask = F.pad(mask, (left, right, top, bottom))
+            else:
+                mask = np.pad(mask, ((top, bottom), (left, right)))
+        return mask[..., y0:y1, x0:x1], False
+
     def _restore_single_image(self, orig_np, proc_np, crop_info, blur_amount, mask_expand, single_mask=None, color_options=None, color_state=None, seam_data=None, resize_mode="Pillow Lanczos", seam_preview=True, auto_seam=False):
         subpixel = "subpixel_box" in crop_info
-        mask_in_crop_space = single_mask is not None and single_mask.shape[:2] == proc_np.shape[:2]
+        mask_in_crop_space = False
+        if single_mask is not None:
+            single_mask, mask_in_crop_space = self._crop_restore_mask(single_mask, crop_info, proc_np.shape[:2])
+            if mask_in_crop_space and subpixel:
+                single_mask = self._remove_output_padding(single_mask[..., None], crop_info)[..., 0]
         if mask_in_crop_space and not subpixel:
             single_mask = self._restore_valid_crop(single_mask[..., None], crop_info, resize_mode)
             single_mask = (single_mask if "output_valid_box" in crop_info else self._remove_output_padding(single_mask, crop_info))[..., 0]
@@ -254,7 +276,8 @@ class XiaozhuguangATR:
     def _cached_auto_seam_weights(self, info, mask, width, height):
         geometry = tuple((name, tuple(info[name]) if info.get(name) is not None else None)
                          for name in ("original_coords", "pad_info", "original_image_size", "subject_box", "seam_box", "subpixel_box"))
-        key = (geometry, info.get("min_margin"), width, height, None if mask is None else
+        key = (geometry, info.get("min_margin"), info.get("box_grow_factor", 1.0),
+               width, height, None if mask is None else
                (mask.shape, hashlib.blake2b(np.ascontiguousarray(mask).tobytes(), digest_size=16).digest()))
         cached = getattr(self, "_auto_weight_cache", None)
         if cached is not None and cached[0] == key:
@@ -310,11 +333,11 @@ class XiaozhuguangATR:
         margin = max(0., float(info.get("min_margin", 0)))
         oversized = width > ow or height > oh
         if oversized or margin > 0:
-            # Feather outward from the protected region for 90% of the requested
-            # margin; leave the final 10% as untouched original pixels. Extra
-            # ratio/alignment padding must not widen the transition.
+            # Scale the feather with explicit crop expansion and keep the base
+            # margin's outer reserve when the crop edge limits the transition.
             reserve = margin * .1
-            span = np.minimum(margin * .9, np.maximum(0, distance + edge - reserve))
+            feather = margin * .9 * info.get("box_grow_factor", 1.0)
+            span = np.minimum(feather, np.maximum(0, distance + edge - reserve))
             t = np.clip(distance / np.maximum(span, 1e-6), 0, 1)
             # An oversized crop may have no internal edge anywhere. Keep its
             # blend local to the subject and requested margin in that case too.
@@ -823,11 +846,12 @@ class XiaozhuguangATR:
             chunk_mask = None
             if mask is not None:
                 mask_indices = [i if i < mask.shape[0] else 0 for i in range(start, end)]
-                source_mask = mask[mask_indices].unsqueeze(-1)
-                if source_mask.shape[1:3] == padded_processed_size:
+                source_mask, mask_in_crop_space = self._crop_restore_mask(mask[mask_indices], info, padded_processed_size)
+                source_mask = source_mask.unsqueeze(-1)
+                if mask_in_crop_space:
                     source_mask = (self._restore_valid_crop(source_mask, info, resize_mode) if "output_valid_box" in info
                                    else self._remove_output_padding(source_mask, info))
-                if subpixel and source_mask.shape[1:3] == padded_processed_size:
+                if subpixel and mask_in_crop_space:
                     pixels = source_mask.to(device=device, dtype=torch.float32).movedim(-1, 1) * 255
                     chunk_mask = self._restore_subpixel_crop(pixels, info)
                 else:

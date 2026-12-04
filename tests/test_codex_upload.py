@@ -199,6 +199,26 @@ class LocalOnlyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 200)
             upload.assert_called_once_with([str((ROOT / "saved.mp4").resolve())], "clipboard")
 
+    async def test_mixed_media_is_copied_once_after_all_groups_resolve(self):
+        request = types.SimpleNamespace(json=unittest.mock.AsyncMock(return_value={"groups": [
+            {"kind": "image", "filenames": ["a.png"]},
+            {"kind": "video", "filenames": ["b.mp4"]},
+            {"kind": "image", "filenames": ["a.png", "c.png"]},
+        ]}))
+        bridge._upload_lock = asyncio.Lock()
+        with patch.object(bridge, "is_local_clipboard_request", return_value=True), \
+                patch.object(bridge, "resolve_media_files", side_effect=lambda names, kind: names), \
+                patch.object(bridge, "add_codex_attachments", return_value={"ok": True}) as upload:
+            response = await bridge.clipboard_files(request)
+            self.assertEqual(response.status, 200)
+            upload.assert_called_once_with(["a.png", "b.mp4", "c.png"], "clipboard")
+        with patch.object(bridge, "is_local_clipboard_request", return_value=True), \
+                patch.object(bridge, "resolve_media_files", side_effect=[["a.png"], ValueError("missing")]), \
+                patch.object(bridge, "add_codex_attachments") as upload:
+            response = await bridge.clipboard_files(request)
+            self.assertEqual(response.status, 400)
+            upload.assert_not_called()
+
     async def test_busy_request_is_not_queued_for_later_chat(self):
         request = types.SimpleNamespace(path="/xzg/codex/attachments", json=unittest.mock.AsyncMock(return_value={"filenames": ["a.png"], "kind": "image"}))
         bridge._upload_lock = asyncio.Lock()
