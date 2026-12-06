@@ -1124,6 +1124,35 @@ def _media_pose_library_module():
 
 
 MEDIA_ARCHIVE_LIBRARIES = (("mediaLibrary", "images", "image"), ("videoLibrary", "videos", "video"), ("audioLibrary", "audio", "audio"))
+MEDIA_ARCHIVE_RESTORE_KEYS = tuple(key for key, _, _ in MEDIA_ARCHIVE_LIBRARIES) + (
+    "textBoxPreviews", "poseLibrary", "loraLibrary", "launcherAppearance",
+)
+LAUNCHER_ARCHIVE_PREFIX = "launcher_appearance/"
+LAUNCHER_APPEARANCE_FILES = re.compile(
+    r"skin\.txt|(?:custom-background|media-[a-f0-9]{32})(?:\.png|\.mp4(?:\.mode)?|-name\.txt)"
+    r"|tones/(?:custom|media-[a-f0-9]{32})\.txt"
+)
+
+
+def _launcher_appearance_path(relative=""):
+    root = os.path.join(os.path.realpath(folder_paths.get_user_directory()), "xiaozhuguang", "XZGLauncher")
+    path = os.path.join(root, *relative.split("/")) if relative else root
+    if os.path.normcase(os.path.realpath(path)) != os.path.normcase(path):
+        raise ValueError("launcher appearance paths cannot be redirected")
+    return path
+
+
+def _launcher_appearance_files():
+    files = []
+    for folder in ("", "tones"):
+        directory = _launcher_appearance_path(folder)
+        if not os.path.isdir(directory):
+            continue
+        for name in sorted(os.listdir(directory)):
+            relative = folder + "/" + name if folder else name
+            if LAUNCHER_APPEARANCE_FILES.fullmatch(relative) and os.path.isfile(_launcher_appearance_path(relative)):
+                files.append(relative)
+    return files
 
 
 def _media_build_archive(path, config, lora_user=None):
@@ -1176,6 +1205,15 @@ def _media_build_archive(path, config, lora_user=None):
             if total > MEDIA_ARCHIVE_MAX_BYTES:
                 raise ValueError("archive exceeds 20 GB")
             archive.writestr("lora_library.zip", lora_archive, compress_type=zipfile.ZIP_STORED)
+        if config.get("launcherAppearance") is not None:
+            files = _launcher_appearance_files()
+            config["launcherAppearance"] = {"version": 1, "files": files} if files else None
+            for relative in files:
+                source = _launcher_appearance_path(relative)
+                total += os.path.getsize(source)
+                if total > MEDIA_ARCHIVE_MAX_BYTES:
+                    raise ValueError("archive exceeds 20 GB")
+                archive.write(source, LAUNCHER_ARCHIVE_PREFIX + relative)
         metadata = json.dumps(config, ensure_ascii=False).encode("utf-8")
         if len(metadata) > MEDIA_CONFIG_MAX_BYTES:
             raise ValueError("config exceeds 100 MB")
@@ -1208,6 +1246,11 @@ def _media_archive_config(archive):
         if entry.filename == "pose_library.zip":
             if entry.file_size > _media_pose_library_module().MAX_LIBRARY_IMPORT_BYTES:
                 raise ValueError("pose library archive exceeds size limit")
+            continue
+        if entry.filename.startswith(LAUNCHER_ARCHIVE_PREFIX):
+            relative = entry.filename[len(LAUNCHER_ARCHIVE_PREFIX):]
+            if not LAUNCHER_APPEARANCE_FILES.fullmatch(relative):
+                raise ValueError("invalid launcher appearance path")
             continue
         if not separator or prefix not in ("images", "videos", "audio", "text_box_previews"):
             raise ValueError("invalid archive path")
@@ -1279,6 +1322,17 @@ def _media_archive_config(archive):
           or not isinstance(lora_manifest.get("count"), int) or lora_manifest["count"] < 0
           or len(lora_entries) != 1):
         raise ValueError("invalid LoRA library manifest")
+    launcher_manifest = config.get("launcherAppearance")
+    launcher_entries = sorted(name[len(LAUNCHER_ARCHIVE_PREFIX):] for name in names
+                              if name.startswith(LAUNCHER_ARCHIVE_PREFIX))
+    if launcher_manifest is None:
+        if launcher_entries:
+            raise ValueError("missing launcher appearance manifest")
+    elif (not isinstance(launcher_manifest, dict) or launcher_manifest.get("version") != 1
+          or not isinstance(launcher_manifest.get("files"), list)
+          or not launcher_entries or any(not isinstance(name, str) for name in launcher_manifest["files"])
+          or sorted(launcher_manifest["files"]) != launcher_entries):
+        raise ValueError("invalid launcher appearance manifest")
     return config
 
 
@@ -1292,13 +1346,14 @@ def _media_read_archive(path, restore=False, lora_user=None):
                 raise ValueError("LoRA library count does not match manifest")
         if not restore:
             return config
-        selected = ({key: True for key, _, _ in MEDIA_ARCHIVE_LIBRARIES} | {"textBoxPreviews": True, "poseLibrary": True, "loraLibrary": True}) if restore is True else restore
+        selected = dict.fromkeys(MEDIA_ARCHIVE_RESTORE_KEYS, True) if restore is True else restore
         libraries = [(key, prefix, kind, config[key]) for key, prefix, kind in MEDIA_ARCHIVE_LIBRARIES
                      if selected.get(key) and config.get(key) is not None]
         restore_previews = bool(selected.get("textBoxPreviews") and config.get("textBoxPreviews") is not None)
         restore_poses = bool(selected.get("poseLibrary") and config.get("poseLibrary") is not None)
         restore_loras = bool(selected.get("loraLibrary") and config.get("loraLibrary") is not None)
-        if not libraries and not restore_previews and not restore_poses and not restore_loras:
+        launcher_files = config["launcherAppearance"]["files"] if selected.get("launcherAppearance") and config.get("launcherAppearance") else []
+        if not libraries and not restore_previews and not restore_poses and not restore_loras and not launcher_files:
             raise ValueError("backup has no selected media library")
         root = os.path.dirname(_media_library_dir())
         # Validate both libraries before committing; keep originals for rollback.
@@ -1317,8 +1372,24 @@ def _media_read_archive(path, restore=False, lora_user=None):
                         _media_validate_image(temporary)
                         staged.append((target, temporary))
                     histories.append((kind, directory, media, _media_ordered_names(directory), _media_folders(directory)))
+            for relative in launcher_files:
+                target = _launcher_appearance_path(relative)
+                if os.path.exists(target) and not os.path.isfile(target):
+                    raise ValueError("launcher appearance path conflicts with an existing directory")
+                temporary = os.path.join(staging, str(len(staged)))
+                with archive.open(LAUNCHER_ARCHIVE_PREFIX + relative) as source, open(temporary, "wb") as out:
+                    shutil.copyfileobj(source, out, 1024 * 1024)
+                staged.append((target, temporary))
             committed, created_folders = [], []
             try:
+                if launcher_files:
+                    for relative in ("", "tones"):
+                        if relative and not any(name.startswith("tones/") for name in launcher_files):
+                            continue
+                        target = _launcher_appearance_path(relative)
+                        if not os.path.isdir(target):
+                            os.mkdir(target)
+                            created_folders.append(target)
                 for kind, directory, media, old_order, old_folders in histories:
                     with _media_library_context(kind):
                         for folder in media["folders"]:
@@ -1378,7 +1449,8 @@ def _media_read_archive(path, restore=False, lora_user=None):
                 "restoredVideos": sum(len(media["order"]) for key, _, _, media in libraries if key == "videoLibrary"),
                 "restoredAudios": sum(len(media["order"]) for key, _, _, media in libraries if key == "audioLibrary"),
                 "restoredTextBoxPreviews": restored_previews,
-                "restoredPoses": restored_poses, "restoredLoras": restored_loras}
+                "restoredPoses": restored_poses, "restoredLoras": restored_loras,
+                "restoredLauncherFiles": len(launcher_files) if launcher_files else None}
 
 
 @routes.post("/xzg/media-library/backup")
@@ -1388,7 +1460,7 @@ async def xzg_media_library_archive_backup(request):
     config = await request.json()
     if (not isinstance(config, dict) or config.get("format") != "xiaozhuguang-config"
             or config.get("version") not in (8, 9, 10, 11) or
-            any(config.get(key) is not None and not isinstance(config[key], dict) for key, _, _ in MEDIA_ARCHIVE_LIBRARIES)):
+            any(config.get(key) is not None and not isinstance(config[key], dict) for key in MEDIA_ARCHIVE_RESTORE_KEYS)):
         return web.json_response({"error": "invalid config"}, status=400)
     fd, path = tempfile.mkstemp(suffix=".zip")
     os.close(fd)
@@ -1451,8 +1523,8 @@ async def xzg_media_library_archive_restore(request):
     path, timer = pending
     timer.cancel()
     try:
-        selected = data.get("libraries", {key: True for key, _, _ in MEDIA_ARCHIVE_LIBRARIES} | {"textBoxPreviews": True, "poseLibrary": True, "loraLibrary": True})
-        if not isinstance(selected, dict) or any(key not in ("mediaLibrary", "videoLibrary", "audioLibrary", "textBoxPreviews", "poseLibrary", "loraLibrary") or not isinstance(value, bool) for key, value in selected.items()):
+        selected = data.get("libraries", dict.fromkeys(MEDIA_ARCHIVE_RESTORE_KEYS, True))
+        if not isinstance(selected, dict) or any(key not in MEDIA_ARCHIVE_RESTORE_KEYS or not isinstance(value, bool) for key, value in selected.items()):
             return web.json_response({"error": "invalid library selection"}, status=400)
         result = await _media_archive_io(_media_read_archive, path, selected, PromptServer.instance.user_manager.get_request_user_id(request))
         return web.json_response(result)

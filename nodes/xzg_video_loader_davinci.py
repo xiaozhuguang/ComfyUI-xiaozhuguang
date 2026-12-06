@@ -173,12 +173,21 @@ class XiaozhuguangVideoLoaderDaVinci(XiaozhuguangVideoBatchLoader):
 
 
 def _call_bridge(payload):
-    """以独立子进程运行达芬奇桥接脚本，返回 dict。超时/异常返回错误 dict。"""
+    """以独立子进程运行达芬奇桥接脚本，返回 dict。超时/异常返回错误 dict。
+
+    管道编解码显式锁定 UTF-8，并给子进程固定 PYTHONIOENCODING/PYTHONUTF8，
+    避免启动器注入的 PYTHONIOENCODING 与系统区域编码不一致导致中文路径/消息
+    在管道上崩溃或变乱码（与 xzg_video_save_davinci._call_bridge 同一套修复）。
+    """
+    _env = os.environ.copy()
+    _env["PYTHONIOENCODING"] = "utf-8"
+    _env["PYTHONUTF8"] = "1"
     try:
         proc = subprocess.run(
             [sys.executable, _BRIDGE_PATH],
             input=json.dumps(payload, ensure_ascii=False),
-            capture_output=True, text=True, timeout=_RENDER_TIMEOUT,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_RENDER_TIMEOUT, env=_env,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"达芬奇渲染等待超时（{_RENDER_TIMEOUT} 秒）"}

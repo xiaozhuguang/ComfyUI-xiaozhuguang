@@ -1218,9 +1218,23 @@ def action_import(pargs):
     except Exception as e:
         _restore_playhead_timecode(tl, orig_playhead_tc)
         return {"ok": False, "error": f"AppendToTimeline 失败：{e}"}
-    if not ok_append:
+    if ok_append is False:
         _restore_playhead_timecode(tl, orig_playhead_tc)
         return {"ok": False, "error": "AppendToTimeline 返回失败，请检查轨道/落点"}
+
+    # 回读验证：AppendToTimeline 静默失败时返回值仍为真，必须确认片段确实落上。
+    placed = _verify_item_on_track(tl, file_path, "video", target_track)
+    if not placed:
+        tl, placed = _retry_append_and_verify(
+            project, tl, media_pool, desc, file_path, "video", target_track)
+    if not placed:
+        _restore_playhead_timecode(tl, orig_playhead_tc)
+        return {"ok": False,
+                "error": (f"达芬奇报告导入成功，但片段未出现在视频轨道 V{target_track}"
+                          f"（AppendToTimeline 静默失败），已恢复播放头。请重试一次；"
+                          f"若反复出现请检查达芬奇版本/项目状态"),
+                "debug": {"target_track": target_track, "record_frame": record_frame,
+                          "placed_mode": how_placed}}
 
     # 音视频一起（默认）：视频落轨后，把该视频自带的音频也追加到音频轨道，对齐同一 recordFrame。
     # import_audio=False 时跳过此段（用户选择只导视频）。
@@ -1253,6 +1267,9 @@ def action_import(pargs):
                 "recordFrame": record_frame,
             }
             media_pool.AppendToTimeline([audio_desc])
+            if not _verify_item_on_track(tl, file_path, "audio", a_target, wait_s=1.5):
+                print(f"[小珠光达芬奇] 视频附加音频未落到音频轨道 A{a_target}"
+                      f"（可能该视频无音轨，或音频轨道创建未生效）")
         except Exception as _e:
             print(f"[小珠光达芬奇] 附加音频到音频轨道失败（可能该视频无音轨）：{_e}")
 
@@ -1270,6 +1287,69 @@ def action_import(pargs):
         "src_track": src_track,
         "placed": how_placed,
     }
+
+
+def _verify_item_on_track(timeline, file_path, track_type, track_index, wait_s=2.0):
+    """回读时间线目标轨道，确认源文件对应的片段真的落上了。
+
+    实测（Resolve 21.x）：AppendToTimeline 即使片段没有落上（目标轨道不存在、
+    AddTrack 未生效等）也可能返回非空结果，调用方若只看返回值会把静默失败当成
+    成功。这里按媒体池项的源文件路径在目标轨道上回读确认，窗口期内轮询等待。
+    """
+    wanted = os.path.normcase(os.path.abspath(file_path))
+    deadline = time.time() + max(0.0, wait_s)
+    while True:
+        try:
+            items = timeline.GetItemListInTrack(track_type, int(track_index)) or []
+        except Exception:
+            items = []
+        for it in items:
+            try:
+                mpi = it.GetMediaPoolItem()
+            except Exception:
+                mpi = None
+            if mpi is None:
+                continue
+            source_path = ""
+            try:
+                props = mpi.GetClipProperty() or {}
+                if isinstance(props, dict):
+                    for key in ("File Path", "File path", "FilePath"):
+                        if props.get(key):
+                            source_path = str(props[key])
+                            break
+            except Exception:
+                pass
+            if not source_path:
+                try:
+                    source_path = str(mpi.GetClipProperty("File Path") or "")
+                except Exception:
+                    source_path = ""
+            if source_path and os.path.normcase(os.path.abspath(source_path)) == wanted:
+                return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.3)
+
+
+def _retry_append_and_verify(project, timeline, media_pool, desc, file_path,
+                             track_type, track_index):
+    """落轨验证失败后补建轨道并重试一次 AppendToTimeline，再次回读验证。"""
+    try:
+        timeline = project.GetCurrentTimeline() or timeline
+    except Exception:
+        pass
+    try:
+        if int(timeline.GetTrackCount(track_type)) < track_index:
+            timeline.AddTrack(track_type)
+    except Exception:
+        pass
+    try:
+        media_pool.AppendToTimeline([desc])
+    except Exception:
+        pass
+    placed = _verify_item_on_track(timeline, file_path, track_type, track_index)
+    return timeline, placed
 
 
 def _timeline_source_match(timeline, file_path, track_type):
@@ -1448,9 +1528,23 @@ def action_import_audio(pargs):
     except Exception as e:
         _restore_playhead_timecode(tl, orig_playhead_tc)
         return {"ok": False, "error": f"AppendToTimeline 失败：{e}"}
-    if not ok_append:
+    if ok_append is False:
         _restore_playhead_timecode(tl, orig_playhead_tc)
         return {"ok": False, "error": "AppendToTimeline 返回失败，请检查音频轨道/落点"}
+
+    # 回读验证：AppendToTimeline 静默失败时返回值仍为真，必须确认音频片段确实落上。
+    placed = _verify_item_on_track(tl, file_path, "audio", target_track)
+    if not placed:
+        tl, placed = _retry_append_and_verify(
+            project, tl, media_pool, desc, file_path, "audio", target_track)
+    if not placed:
+        _restore_playhead_timecode(tl, orig_playhead_tc)
+        return {"ok": False,
+                "error": (f"达芬奇报告导入成功，但音频片段未出现在音频轨道 A{target_track}"
+                          f"（AppendToTimeline 静默失败），已恢复播放头。请重试一次；"
+                          f"若反复出现请检查达芬奇版本/项目状态"),
+                "debug": {"target_track": target_track, "record_frame": record_frame,
+                          "placed_mode": how_placed}}
 
     # 恢复导入前播放头位置（AppendToTimeline 会把播放头移到新片段末尾）
     _restore_playhead_timecode(tl, orig_playhead_tc)
@@ -1470,9 +1564,16 @@ def action_import_audio(pargs):
 
 def main(argv):
     # 参数来源：stdin（推荐，避免 shell 引号转义）> argv[0] JSON > 纯 action 字符串
+    # stdin 一律按字节读取并强制 UTF-8 解码：不同启动器会向 ComfyUI 注入
+    # PYTHONIOENCODING（如 XZG 启动器注入 utf-8，绘世不注入），导致 sys.stdin
+    # 的文本层编码随环境漂移（GBK/UTF-8 不一致），中文路径/中文消息会解码崩溃
+    # 或得到乱码路径。字节层 + 固定 UTF-8 与父进程管道编码彻底解耦。
     payload = None
     try:
-        raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+        if not sys.stdin.isatty():
+            raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        else:
+            raw = ""
     except Exception:
         raw = ""
     if raw and raw.strip():
@@ -1509,7 +1610,12 @@ def _dispatch(payload):
     except Exception as e:
         result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         result["traceback"] = traceback.format_exc()
-    sys.stdout.write(json.dumps(result, ensure_ascii=False))
+    # 结果输出同样走字节层 + 固定 UTF-8（与 stdin 同理，免疫启动器注入的编码变量）。
+    try:
+        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
+        sys.stdout.buffer.flush()
+    except Exception:
+        sys.stdout.write(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":

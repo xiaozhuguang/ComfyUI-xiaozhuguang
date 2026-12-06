@@ -210,12 +210,23 @@ _VIEW_ABS_MIME = {
 
 
 def _call_bridge(payload):
-    """以独立子进程运行达芬奇桥接脚本，返回 dict。超时/异常返回错误 dict。"""
+    """以独立子进程运行达芬奇桥接脚本，返回 dict。超时/异常返回错误 dict。
+
+    管道编解码显式锁定 UTF-8，并给子进程固定 PYTHONIOENCODING/PYTHONUTF8：
+    部分启动器（XZG 启动器）会给 ComfyUI 注入 PYTHONIOENCODING=utf-8，而
+    ComfyUI 自身的 subprocess 管道仍按系统区域编码（GBK）编解码，两端不一致
+    会让中文路径/中文消息在管道上崩溃或变乱码（绘世启动器两端同为 GBK 反而
+    一致）。两侧都固定后，导出行为不再随启动器环境漂移。
+    """
+    _env = os.environ.copy()
+    _env["PYTHONIOENCODING"] = "utf-8"
+    _env["PYTHONUTF8"] = "1"
     try:
         proc = subprocess.run(
             [sys.executable, _BRIDGE_PATH],
             input=json.dumps(payload, ensure_ascii=False),
-            capture_output=True, text=True, timeout=_RENDER_TIMEOUT,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_RENDER_TIMEOUT, env=_env,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"达芬奇导入等待超时（{_RENDER_TIMEOUT} 秒）"}
