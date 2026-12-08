@@ -3272,7 +3272,17 @@ class XZGWorkflowsManager {
         if (store?.isActive?.(workflow)) return;
         if (!app.loadGraphData || !workflow) return;
         const loaded = workflow.isLoaded ? workflow : await workflow.load();
-        await app.loadGraphData(loaded.activeState, true, true, loaded);
+        // 新版前端会在 configured 阶段直接读 activeState.extra；
+        // activeState 为空时传入会抛 TypeError 并把画布留成空白。
+        let state = loaded?.activeState;
+        if (!state && loaded?.content) {
+            try { state = JSON.parse(loaded.content); } catch (e) {}
+        }
+        if (!state) {
+            console.warn("[小珠光] 工作流内容为空，已取消激活:", workflow?.path);
+            return;
+        }
+        await app.loadGraphData(state, true, true, loaded);
     }
 
     async _closeOwnedWorkflowTabs(workflows) {
@@ -3322,8 +3332,13 @@ class XZGWorkflowsManager {
             { icon: "pi pi-pencil", label: xzgT("重命名", "Rename"), disabled: !workflow.isPersisted || isReadOnly, action: () => this.renameWorkflow(workflowMetaPath) },
             { icon: "pi pi-copy", label: xzgT("复制", "Duplicate"), action: async () => {
                 if (!workflow.isLoaded) await workflow.load();
-                const state = JSON.parse(JSON.stringify(workflow.activeState));
-                if (state) state.id = crypto.randomUUID();
+                let rawState = workflow.activeState;
+                if (!rawState && workflow.content) {
+                    try { rawState = JSON.parse(workflow.content); } catch (e) {}
+                }
+                if (!rawState) return;
+                const state = JSON.parse(JSON.stringify(rawState));
+                state.id = crypto.randomUUID();
                 const filename = workflow.filename.replace(/\s*\(\d+\)$/, "") + (workflow.isPersisted ? " (Copy)" : "");
                 const duplicate = store.createNewTemporary(filename + ".json", state);
                 await app.loadGraphData(state, true, true, duplicate);
@@ -4299,6 +4314,9 @@ class XZGWorkflowsManager {
                 if (!res.ok) throw new Error("加载失败");
                 data = await res.json();
             }
+            if (!data || typeof data !== "object" || !Array.isArray(data.nodes)) {
+                throw new Error("工作流数据为空或格式不正确");
+            }
 
             // 0) 保存当前工作流的箭头数据到 graph.extra，确保切换前已被持久化
             try {
@@ -4318,8 +4336,14 @@ class XZGWorkflowsManager {
             } catch (e) {}
 
             // 与官方标签切换使用同一个加载入口，等待图和激活工作流一起完成。
-            // 不再先 openWorkflow 再延时 configure，避免两条异步加载路径互相覆盖。
-            await app.loadGraphData(data, true, true, persistedWf || path + '.json');
+            // 新版前端要求第 4 个参数是工作流对象；传裸路径字符串会创建一个
+            // 没有初始状态的工作流，configured 阶段读取 activeState.extra 时报错，
+            // 画布因此变成空白。这里为兜底加载显式创建临时工作流。
+            let targetWf = persistedWf;
+            if (!targetWf && typeof wfStore?.createTemporary === "function") {
+                try { targetWf = wfStore.createTemporary(path + '.json', data); } catch (e) {}
+            }
+            await app.loadGraphData(data, true, true, targetWf || undefined);
 
             const savedDs = data.extra?.ds;
             if (!savedDs) this.centerCanvasOnNodes();
