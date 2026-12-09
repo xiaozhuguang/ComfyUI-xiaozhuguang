@@ -4375,7 +4375,9 @@ function setupPersistence() {
     //    不在此清除 arrows，保证 configure 的 BEFORE 仍能检测到旧工作流箭头（参考小珠光编组方案2）
     if (app?.loadGraphData) {
         const origLoadGraphData = app.loadGraphData.bind(app);
-        app.loadGraphData = async function (graphData, ...args) {
+        app.loadGraphData = async function (...args) {
+            if (args.length === 1 && args[0] === undefined) args = [];
+            const graphData = args[0];
             try {
                 // 开始加载工作流的瞬间立即隐藏旧覆盖层，消除切换时的残留
                 // 同时取消上一轮“首帧兜底显示”，避免快速切换时它把旧箭头重新显示出来。
@@ -4402,7 +4404,9 @@ function setupPersistence() {
                     targetWf: targetWf || null
                 };
             } catch (e) {}
-            const result = await origLoadGraphData(graphData, ...args);
+            // 必须原样透传参数个数：前端启动恢复会用 0 个参数调用，
+            // 若这里补一个 undefined，会让下游扩展（如 Manager）读取 undefined.extra 抛错。
+            const result = await origLoadGraphData.apply(this, args);
             return result;
         };
     }
@@ -6661,7 +6665,11 @@ function initializeArrowSystem(litegraphCanvas) {
     if (arrowSystemInitialized) return;
     arrowSystemInitialized = true;
     const container = litegraphCanvas.parentElement;
-    container.style.position = "relative";
+    // 仅当容器未定位时才补 relative。新前端（1.6x）的画布容器本身是 absolute inset-0，
+    // 强制改成 relative 会让容器高度塌陷为 0，整个工作流画布一片空白。
+    if (container && getComputedStyle(container).position === "static") {
+        container.style.position = "relative";
+    }
 
     // 加载设置
     loadSettings();
