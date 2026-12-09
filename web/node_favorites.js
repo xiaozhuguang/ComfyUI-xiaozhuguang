@@ -2953,13 +2953,16 @@ class Xiaozhuguang {
         this.nodeMenuExtended = true;
 
         const self = this;
-        const origGetNodeMenuOptions = LGraphCanvas.prototype.getNodeMenuOptions;
+        const origGetNodeMenuOptions = typeof LGraphCanvas !== "undefined" ? LGraphCanvas.prototype.getNodeMenuOptions : null;
 
         if (!origGetNodeMenuOptions) return;
 
+        // 新版前端（1.6x 起）不再调用 getNodeMenuOptions，改用扩展钩子 getNodeMenuItems，
+        // 一旦钩子被调用过，这里的旧补丁直接放行，避免菜单项重复。
         LGraphCanvas.prototype.getNodeMenuOptions = function(node) {
             const options = origGetNodeMenuOptions.apply(this, arguments);
             if (!options || !Array.isArray(options)) return options;
+            if (globalThis.__xzgFavNodeMenuHook || isHookMenuFrontend()) return options;
 
             // 多选时显示工作流收藏选项
             const selectedNodes = this.selected_nodes;
@@ -3021,6 +3024,7 @@ class Xiaozhuguang {
         LGraphCanvas.prototype.getCanvasMenuOptions = function() {
             const options = origGetCanvasMenuOptions.apply(this, arguments);
             if (!options || !Array.isArray(options)) return options;
+            if (globalThis.__xzgFavCanvasMenuHook || isHookMenuFrontend()) return options;
 
             const selectedNodes = this.selected_nodes;
             const hasMultiple = selectedNodes && Object.keys(selectedNodes).length >= 2;
@@ -5639,8 +5643,116 @@ function setupFavoritesSearchButton() {
     new MutationObserver(install).observe(document.body, { childList: true, subtree: true });
 }
 
+// ====== 新版前端上下文菜单钩子（getNodeMenuItems / getCanvasMenuItems）======
+// ComfyUI 前端 1.6x 起不再调用 LGraphCanvas.prototype.getNodeMenuOptions，
+// 节点/画布右键菜单改为由扩展钩子收集菜单项；旧的原型补丁保留给老版本前端。
+// 新前端画布实例带有 selectedItems，用它判断是否需要让旧补丁放行，避免菜单项重复。
+function isHookMenuFrontend() {
+    try {
+        return !!(app && app.canvas && "selectedItems" in app.canvas);
+    } catch (e) {
+        return false;
+    }
+}
+
+function favoritesMenuInstance() {
+    try {
+        return nodeFavoritesInstance || window.xiaozhuguangFavorites || null;
+    } catch (e) {
+        return null;
+    }
+}
+
+/** 把画布/选区里的条目归一化成真正的图节点（新版是 Set<GraphNode>，旧版是 {id: node}） */
+function favoritesMenuNodes(items) {
+    const out = [];
+    try {
+        const list = items instanceof Set || Array.isArray(items)
+            ? [...items]
+            : (items ? Object.values(items) : []);
+        for (const item of list) {
+            const node = item && item.node && typeof item.node.type === "string" ? item.node : item;
+            if (!node || typeof node.type !== "string" || out.includes(node)) continue;
+            out.push(node);
+        }
+    } catch (e) {}
+    return out;
+}
+
+function favoritesDeprecatedNode(node) {
+    try {
+        const types = (window.LiteGraph && window.LiteGraph.registered_node_types) || null;
+        return types?.[node && node.type]?.nodeData?.deprecated === true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function favoritesMultipleItem(nodes) {
+    const self = favoritesMenuInstance();
+    if (!self || !self.enabled || !nodes || nodes.length < 2) return null;
+    const wfId = self.getWorkflowIdByNodes(nodes);
+    const count = nodes.length;
+    return {
+        content: wfId
+            ? `⭐ ${xzgT('取消收藏多节点','Unfavorite multiple nodes')} (${count}${xzgT('个节点',' nodes')})`
+            : `🔗 ${xzgT('收藏多节点','Favorite multiple nodes')} (${count}${xzgT('个节点',' nodes')})`,
+        color: '#FFD700',
+        callback: () => {
+            if (wfId) self.removeFavoriteWorkflow(wfId);
+            else self.saveSelectedAsWorkflow(nodes);
+        }
+    };
+}
+
+function favoritesSingleItem(node) {
+    const self = favoritesMenuInstance();
+    if (!self || !self.enabled || !node || typeof node.type !== "string") return null;
+    const isFavorited = self.isNodeFavorited(node.type);
+    if (!isFavorited && favoritesDeprecatedNode(node)) return null;
+    return {
+        content: isFavorited
+            ? `⭐ ${xzgT('取消收藏节点','Unfavorite Node')}`
+            : `☆ ${xzgT('收藏节点','Favorite Node')}`,
+        color: '#FFD700',
+        callback: () => {
+            if (isFavorited) self.removeFavorite(node.type);
+            else self.showAddToCategoryDialog(node);
+        }
+    };
+}
+
 app.registerExtension({
     name: "ComfyUI.xiaozhuguang",
+
+    // 新版前端：节点右键菜单项
+    getNodeMenuItems(node) {
+        globalThis.__xzgFavNodeMenuHook = true;
+        try {
+            const selected = favoritesMenuNodes(app && app.canvas && app.canvas.selectedItems);
+            const nodes = selected.length >= 2 ? selected : (node ? [node] : []);
+            if (nodes.length >= 2) {
+                const item = favoritesMultipleItem(nodes);
+                return item ? [item] : [];
+            }
+            const item = favoritesSingleItem(nodes[0] || node);
+            return item ? [item] : [];
+        } catch (e) {
+            return [];
+        }
+    },
+
+    // 新版前端：空白画布右键菜单项（多选收藏 / 取消收藏）
+    getCanvasMenuItems(canvas) {
+        globalThis.__xzgFavCanvasMenuHook = true;
+        try {
+            const nodes = favoritesMenuNodes((canvas && canvas.selectedItems) || (app && app.canvas && app.canvas.selectedItems));
+            const item = favoritesMultipleItem(nodes);
+            return item ? [null, item] : [];
+        } catch (e) {
+            return [];
+        }
+    },
 
     async setup() {
         // 选择器 DOM 控件由 web/xzg_selector.js 接管。
