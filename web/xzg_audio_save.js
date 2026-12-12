@@ -2463,11 +2463,11 @@ function _createQuickCutFloatButton(node, waveformViewer, getSavedInfo, favorite
             const s = scale; // 完全跟随画布缩放（不再夹取区间）
             btn.style.transformOrigin = "top left";
             btn.style.transform = `scale(${s})`;
-            const bw = btn.offsetWidth || 90;
-            // 左移基准：达芬奇按钮的 left（其 sync 在本帧已先执行，贴右缘）；兜底自算右缘
+            const bw = _xzgFloatBtnWidth(btn);
+            // 左移基准：达芬奇按钮的 left（其 sync 在本帧已先执行，贴右缘；隐藏时也会刷新）；兜底自算右缘
             const dv = node._xzgDvFloatBtn;
             let dvLeft = dv ? parseFloat(dv.style.left) : NaN;
-            if (!isFinite(dvLeft)) dvLeft = x0 - rect.left + w - 10 * scale - (dv?.offsetWidth || 90) * s;
+            if (!isFinite(dvLeft)) dvLeft = x0 - rect.left + w - 10 * scale - _xzgFloatBtnWidth(dv) * s;
             btn.style.left = Math.round(favorite ? x0 - rect.left + 6 * scale : dvLeft - 6 * scale - bw * s) + "px";
             // 垂直对齐：与加载器音轨顶栏文字一致（波纹区顶部 + 2px，节点本地坐标）。
             // 按钮文字视觉顶 = top + 上内边距(2px)*s，故 top = y0 + 2*scale - 2*s
@@ -2528,6 +2528,19 @@ function _xzgDvToggleClover(outline) {
         '<i class="c-blue"></i><i class="c-green"></i><i class="c-red"></i></span>';
 }
 
+// 悬浮按钮的未缩放宽度：按钮被关闭（display:none）后 offsetWidth 恒为 0，
+// 若此时用 90px 兜底，依赖它定位的按钮（发送→设置）会在缩放画布时错位漂移。
+// 这里缓存最后一次真实测量值，隐藏后继续沿用。
+function _xzgFloatBtnWidth(btn, fallback = 90) {
+    if (!btn) return fallback;
+    const w = btn.offsetWidth;
+    if (w > 0) {
+        btn._xzgFloatWidth = w;
+        return w;
+    }
+    return btn._xzgFloatWidth || fallback;
+}
+
 function _createDavinciFloatButton(node, waveformViewer, getSavedInfo) {
     if (node._xzgDvFloatBtn) return node._xzgDvFloatBtn;
 
@@ -2585,7 +2598,8 @@ function _createDavinciFloatButton(node, waveformViewer, getSavedInfo) {
     const syncBtn = () => {
         const visible = xzgPreviewButtonVisible(node, "davinci_export");
         btn.style.display = visible ? "inline-flex" : "none";
-        if (!visible) return;
+        // 关闭后仍继续算坐标：它是「发送到快剪」「设置」的定位基准，
+        // 提前 return 会把旧缩放下算出的 left 留在原地，缩放时下游按钮跟着乱跑。
         try {
             const canvas = app?.canvas;
             const cv = canvas?.canvas;
@@ -2687,11 +2701,28 @@ function _createAudioSaveOutputButton(node, waveformViewer) {
         if (!anchor) return;
         const scale = app.canvas?.ds?.scale || 1;
         const left = parseFloat(anchor.style.left), top = parseFloat(anchor.style.top);
-        const bw = btn.offsetWidth || 90;
+        const bw = _xzgFloatBtnWidth(btn);
         if (!Number.isFinite(left) || !Number.isFinite(top)) return;
         btn.style.transformOrigin = "top left";
         btn.style.transform = `scale(${scale})`;
-        btn.style.left = Math.round(left - (bw + 6) * scale) + "px";
+        let targetLeft = left - (bw + 6) * scale;
+        // 发送/导出都关闭时，右侧只剩设置按钮；最小缩放下链式定位会把它挤到
+        // 「循环 / 单次播放」箭头上，这里改贴箭头右侧，保证两者不重叠。
+        if (!xzgPreviewButtonVisible(node, "quickcut_send")) {
+            const loop = waveformViewer._loopBtn;
+            const ds = app.canvas?.ds;
+            const npos = node.pos;
+            if (loop && ds && npos && waveformViewer.duration > 0 && waveformViewer._saveUrl) {
+                const loopRight = (npos[0] + (ds.offset[0] || 0) + loop.x + loop.w) * scale;
+                targetLeft = Math.max(targetLeft, loopRight + 6 * scale);
+                // 「导出」还开着时，别把设置顶到它身上
+                if (xzgPreviewButtonVisible(node, "davinci_export")) {
+                    const dvLeft = parseFloat(node._xzgDvFloatBtn?.style.left);
+                    if (Number.isFinite(dvLeft)) targetLeft = Math.min(targetLeft, dvLeft - (bw + 6) * scale);
+                }
+            }
+        }
+        btn.style.left = Math.round(targetLeft) + "px";
         btn.style.top = top + "px";
         btn.style.opacity = anchor.matches(":hover") || btn.matches(":hover") ? "1" : anchor.style.opacity;
         // 设置入口始终可用，发送按钮关闭后仍可重新打开显示选项。

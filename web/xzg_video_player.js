@@ -149,6 +149,7 @@ export class XiaozhuguangVideoPlayer {
         this._customRatio = null;
         this._frameRate = 24;
         this._totalFrames = null; // 后端实际加载的帧数（优先使用）
+        this._totalFramesFps = null; // 上一条实测帧数对应的帧率（帧率改动后失效）
         this._sourceTotalFrames = null; // 原始视频的总帧数（不受帧率调整影响）
         this._rangeTotalFrames = null; // 当前强制帧率下，跳过/上限控件使用的帧数总量
         this._backendFrameCount = null; // 后端实测总帧数（保存节点/权威 video_info），load 不清空
@@ -1710,10 +1711,12 @@ export class XiaozhuguangVideoPlayer {
             // 播放条分母始终是源总帧数（右下角 X / 源总帧数 稳定不变）；
             // 段视频自身帧数由 duration（_totalFrames=null → duration×fps）提供
             this._totalFrames = null;
+            this._totalFramesFps = null;
         } else {
             this._sourceFps = null;
             this._sourceTotalFrames = null;
             this._totalFrames = null;
+            this._totalFramesFps = null;
             this._rangeTotalFrames = null;
         }
         // 停止播放：加载新视频后进入暂停态。
@@ -2745,6 +2748,9 @@ export class XiaozhuguangVideoPlayer {
     setTotalFrames(count) {
         if (typeof count === "number" && count > 0) {
             this._totalFrames = count;
+            // 记录该实测帧数对应的帧率：仅当帧率没再改动时才把实测值当作权威总帧数，
+            // 否则改「强制帧率」后总帧数会一直卡在旧值（需运行一次才更新）。
+            this._totalFramesFps = this._frameRate || null;
             if (this._sourceTotalFrames === null) {
                 this._sourceTotalFrames = count;
             }
@@ -2893,9 +2899,22 @@ export class XiaozhuguangVideoPlayer {
         if (!overlay) return;
         let count;
         if (this._frameCountOverlayMode === "range") {
-            count = this._previewLoaded
-                ? this.getTotalFrames()
-                : Math.max(0, this._computeEndFrame() - this._skipFrames);
+            // 后端实测帧数仅在「帧率没再被改动」时才算权威：
+            // 改「强制帧率」后总帧数必须立刻按新帧率换算，否则要运行一次才更新。
+            const fps = this._frameRate || 0;
+            const backendAuthoritative = !!this._totalFrames && this._totalFramesFps != null
+                && Math.abs(this._totalFramesFps - fps) < 1e-6;
+            if (backendAuthoritative) {
+                count = this._totalFrames;
+            } else {
+                const totalFrames = this.getSourceTotalFrames();
+                const endFrame = totalFrames > 0
+                    ? (this._frameLimit > 0
+                        ? Math.min(this._skipFrames + this._frameLimit, totalFrames)
+                        : totalFrames)
+                    : (this.getTotalFrames() || 0);
+                count = Math.max(0, endFrame - this._skipFrames);
+            }
         } else {
             count = this._backendFrameCount || this.getTotalFrames();
         }

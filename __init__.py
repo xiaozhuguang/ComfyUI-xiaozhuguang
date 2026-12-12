@@ -1606,16 +1606,16 @@ from . import _xzg_tool
 NODE_CLASS_MAPPINGS.update(getattr(_xzg_tool, "NODE_CLASS_MAPPINGS", {}))
 NODE_DISPLAY_NAME_MAPPINGS.update(getattr(_xzg_tool, "NODE_DISPLAY_NAME_MAPPINGS", {}))
 
-# ============ 视频水印检测（原独立插件 Comfyui-Video-Watermark-Detection-xzg 已并入） ============
+# ============ 视频遮罩手工跟踪 ============
 # 缺失 ultralytics 等依赖时静默跳过，不影响其它节点加载
 try:
-    from . import _xzg_watermark
-    NODE_CLASS_MAPPINGS.update(getattr(_xzg_watermark, "NODE_CLASS_MAPPINGS", {}))
-    NODE_DISPLAY_NAME_MAPPINGS.update(getattr(_xzg_watermark, "NODE_DISPLAY_NAME_MAPPINGS", {}))
+    from . import _xzg_manual_mask_tracking
+    NODE_CLASS_MAPPINGS.update(getattr(_xzg_manual_mask_tracking, "NODE_CLASS_MAPPINGS", {}))
+    NODE_DISPLAY_NAME_MAPPINGS.update(getattr(_xzg_manual_mask_tracking, "NODE_DISPLAY_NAME_MAPPINGS", {}))
 except Exception as _xzg_wm_err:
     import sys as _xzg_wm_sys
     print(
-        "[小珠光视频水印] 导入节点失败（可能缺少 ultralytics / lap 等依赖）：",
+        "[小珠光视频遮罩手工跟踪] 导入节点失败（可能缺少 ultralytics / lap 等依赖）：",
         f"{_xzg_wm_err}",
         file=_xzg_wm_sys.stdout,
     )

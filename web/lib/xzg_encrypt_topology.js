@@ -1,3 +1,9 @@
+export const ENCRYPTED_WORKFLOW_NODE_TYPE = "XZG_EncryptedWorkflow";
+export const ENCRYPTED_WORKFLOW_NODE_TYPES = Object.freeze([
+    ENCRYPTED_WORKFLOW_NODE_TYPE,
+    "LG_Lock_Local",
+]);
+
 function graphLinks(graph) {
     return [...(graph.links?.values?.() ?? Object.values(graph.links ?? {}))].filter(Boolean);
 }

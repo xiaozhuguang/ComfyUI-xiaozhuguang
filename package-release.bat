@@ -22,7 +22,7 @@ powershell.exe -NoLogo -NoProfile -Command ^
     "  (Test-Path -LiteralPath $_ -PathType Leaf)" ^
     "});" ^
     "$launcher = -join ((0x4E00,0x952E,0x5B89,0x88C5,0x4F9D,0x8D56) | ForEach-Object { [char]$_ });" ^
-    "foreach ($required in @('__init__.py', 'requirements.txt', 'installer/install.ps1', 'installer/engine.py', ($launcher + '.bat'))) {" ^
+    "foreach ($required in @('__init__.py', '_xzg_tool/__init__.py', '_xzg_tool/rebuild_fix.py', '_xzg_tool/execution_privacy.py', 'web/lib/xzg_encrypt_topology.js', 'web/xzg_compose_core.js', 'requirements.txt', 'installer/install.ps1', 'installer/engine.py', ($launcher + '.bat'))) {" ^
     "  if ($files -notcontains $required) { throw ('Missing release file: ' + $required) }" ^
     "};" ^
     "$outputDir = 'dist'; if ($env:XZG_RELEASE_OUTPUT) { $outputDir = $env:XZG_RELEASE_OUTPUT };" ^

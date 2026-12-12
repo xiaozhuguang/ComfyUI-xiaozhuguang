@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Comfyui-Video-Watermark-Detection-xzg —— 视频遮罩手工跟踪（原视频水印检测，手工跟踪版）
+小珠光视频遮罩手工跟踪
 
 只保留「手工跟踪」模式：
 1. 视窗内逐轨道打关键帧（矩形框 / 手绘多边形），帧间线性插值生成逐帧遮罩；
@@ -226,23 +226,45 @@ def _fill_box_or_poly(masks, t, r, W, H):
 
 
 def _parse_regions(data):
-    """解析手工跟踪标注（前端视窗画框写入）：返回 (manual_kf, sample_idx, fill_edges)。
+    """解析手工跟踪标注（前端视窗画框写入）：返回 (manual_kf, sample_idx, fill_edges, empty_ranges)。
     manual_kf: {tid: {预览帧序: [{x1,y1,x2,y2} | {poly:[[x,y],...]}]}}
-    sample_idx: 预览帧序 -> 实际帧号 的映射表；空表示未同步（按实际帧号处理）。"""
+    sample_idx: 预览帧序 -> 实际帧号 的映射表；空表示未同步（按实际帧号处理）。
+    empty_ranges: {tid: [[起帧, 止帧], ...]}（预览帧序，含两端）——「允许遮罩为空」时
+                  右键清空两关键帧之间后留下的留空区间，这些帧不生成遮罩。"""
     if not data:
-        return {}, [], True
+        return {}, [], True, {}
     try:
         d = json.loads(data) if isinstance(data, str) else data
     except Exception:
-        return {}, [], True
+        return {}, [], True, {}
     if not isinstance(d, dict):
-        return {}, [], True
+        return {}, [], True, {}
     manual = d.get("manual") if isinstance(d.get("manual"), dict) else {}
     try:
         sample_idx = [int(x) for x in (d.get("sample_idx") or [])]
     except Exception:
         sample_idx = []
-    return manual, sample_idx, d.get("fill_edges") is not False
+    empty = d.get("empty") if isinstance(d.get("empty"), dict) else {}
+    return manual, sample_idx, d.get("fill_edges") is not False, empty
+
+
+def _empty_actual_ranges(ranges, sample_idx):
+    """把前端的留空区间（预览帧序）换算成实际帧号区间，用于跳过这些帧的遮罩生成。"""
+    spans = []
+    for item in (ranges if isinstance(ranges, list) else ()):
+        try:
+            a, b = int(item[0]), int(item[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if b < a:
+            a, b = b, a
+        if sample_idx:
+            a = sample_idx[a] if 0 <= a < len(sample_idx) else a
+            b = sample_idx[b] if 0 <= b < len(sample_idx) else b
+        if b < a:
+            a, b = b, a
+        spans.append((a, b))
+    return spans
 
 
 def _build_preview(image, max_side=1280, max_frames=12):
@@ -441,7 +463,7 @@ def _mask_to_editable_tracks(mask, frame_count, anchor_count=0):
     return tracks
 
 
-class VideoWatermarkDetector:
+class VideoManualMaskTracker:
     """视频遮罩手工跟踪节点（显示名）：批量帧输入 -> 逐帧遮罩（检测图输出已取消）。"""
 
     @classmethod
@@ -476,15 +498,15 @@ class VideoWatermarkDetector:
                regions_data="", unique_id=None, **kwargs):
         B, H, W, C = image.shape
         if B == 0:
-            raise ValueError("[视频水印检测] 输入图像批次为空")
+            raise ValueError("[小珠光视频遮罩手工跟踪] 输入图像批次为空")
         if C not in (3, 4):
-            raise ValueError(f"[视频水印检测] 仅支持 RGB/RGBA 图像，当前通道数 {C}")
+            raise ValueError(f"[小珠光视频遮罩手工跟踪] 仅支持 RGB/RGBA 图像，当前通道数 {C}")
 
         t_start = time.time()
         n = B                       # 手工跟踪处理全部帧（逐帧精确打点）
         sel = list(range(B))
 
-        manual_kf, sample_idx, fill_edges = _parse_regions(regions_data)
+        manual_kf, sample_idx, fill_edges, empty_ranges = _parse_regions(regions_data)
         preview, sample_idx_out, vid = _build_preview(image, max_side=768, max_frames=n)
         external_tracks = {}
         try:
@@ -547,7 +569,11 @@ class VideoWatermarkDetector:
             }, server.client_id)
             raise InterruptProcessingException()
 
-        track_slots = {index: slot for slot, index in enumerate(sorted({track[0] for track in active_tracks}))}
+        track_indices = sorted({track[0] for track in active_tracks})
+        track_slots = {index: slot for slot, index in enumerate(track_indices)}
+        # 只有用过的轨道才会进 mask，槽位会被压缩（只画 1、4 时槽位是 0、1）。
+        # 槽位 → 轨道号的映射交给下游「小珠光跟踪遮罩颜色选择」节点用 color_order 声明，
+        # 本节点保持单输出（只出遮罩批次），不给工作流多加端口。
         # 矩形和多边形均绘制二值遮罩，直接写入最终的 float32 输出。
         masks = np.zeros((len(track_slots), n, H, W), dtype=np.float32)
         for track_index, track_id, kf_actual, keys, auto_frames in active_tracks:
@@ -555,7 +581,11 @@ class VideoWatermarkDetector:
 
             rectangles = [None] * n
             aligned_polygons = {}
+            # 允许遮罩为空时的留空区间：这些帧既不取关键帧/跟踪，也不插值，直接留空
+            empty_spans = _empty_actual_ranges(empty_ranges.get(track_id), sample_idx)
             for t in range(n):
+                if empty_spans and any(a <= t <= b for a, b in empty_spans):
+                    continue
                 boxes_here = kf_actual.get(t)
                 if boxes_here is None:
                     region = auto_frames.get(str(t))
@@ -614,7 +644,7 @@ class VideoWatermarkDetector:
 
         mask_batch = torch.from_numpy(masks)
 
-        print(f"[视频水印检测] 完成: {n}帧, 模式=manual(手工跟踪), "
+        print(f"[小珠光视频遮罩手工跟踪] 完成: {n}帧, 模式=manual(手工跟踪), "
               f"耗时 {time.time() - t_start:.2f}s")
         # 预览帧数：手工跟踪取全部帧（逐帧精确打点追踪）；
         # 长边压到 768（仅前端视窗显示用，关键帧为归一化坐标，输出遮罩始终按原始分辨率计算）
@@ -625,7 +655,7 @@ class VideoWatermarkDetector:
         }
 
 
-class XZGManualTrackingLoadPreview(VideoWatermarkDetector):
+class XZGManualTrackingLoadPreview(VideoManualMaskTracker):
     """Only used by the editor's explicit load request, never saved in workflows."""
 
     OUTPUT_NODE = True
@@ -679,6 +709,10 @@ class XZGManualTrackingLoadPreview(VideoWatermarkDetector):
 
 
 class XZGSelectTrackedMask:
+    """颜色轨道映射：既能挑某一条颜色轨道的逐帧遮罩，也负责把
+    「遮罩批次第几槽 = 前端第几条颜色轨道」这个对应关系声明出来，
+    供下游预览节点的「颜色槽」输入使用，从而不影响跟踪节点的输出口。"""
+
     @classmethod
     def INPUT_TYPES(cls):
         return {
@@ -689,19 +723,35 @@ class XZGSelectTrackedMask:
             },
         }
 
-    RETURN_TYPES = ("MASK",)
-    RETURN_NAMES = ("逐帧遮罩",)
+    RETURN_TYPES = ("MASK", "STRING")
+    RETURN_NAMES = ("逐帧遮罩", "颜色槽")
     FUNCTION = "select"
     CATEGORY = "小珠光/视频"
 
-    def select(self, mask_batch, color_index=0):
+    def select(self, mask_batch, color_index=0, color_order=""):
+        try:
+            slot_count = int(mask_batch.shape[0])
+        except Exception:
+            slot_count = len(mask_batch) if mask_batch is not None else 0
+        slots = []
+        for chunk in str(color_order or "").replace("，", ",").split(","):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            try:
+                slots.append(int(float(chunk)))
+            except ValueError:
+                continue
+        if not slots:
+            slots = list(range(1, slot_count + 1))
+        slot_str = ",".join(str(value) for value in slots)
         if not 0 <= color_index < len(mask_batch):
-            return (mask_batch.new_zeros(mask_batch.shape[1:]),)
-        return (mask_batch[color_index],)
+            return (mask_batch.new_zeros(mask_batch.shape[1:]), slot_str)
+        return (mask_batch[color_index], slot_str)
 
 
 NODE_CLASS_MAPPINGS = {
-    "VideoWatermarkDetector": VideoWatermarkDetector,
+    "VideoWatermarkDetector": VideoManualMaskTracker,
     "XZGManualTrackingLoadPreview": XZGManualTrackingLoadPreview,
     "XZGSelectTrackedMask": XZGSelectTrackedMask,
 }

@@ -17,6 +17,32 @@ const UNPACK_SEPARATION_SETTING = "xiaozhuguang.Toggle.EnableSubgraphUnpackSepar
 const MODE_ALWAYS = 0;
 const MODE_BYPASS = 4;
 
+/**
+ * 编组开关面板的位置夹取：始终留在画布可视区域内。
+ * 面板 z-index 是 100001，而「工作流管理器」是 ComfyUI 原生侧栏（层级很低），
+ * 靠调层级压不住它，所以用几何夹取把面板挡在画布范围里，
+ * 与 xzg_audio_loader 里操作按钮的处理方式一致。
+ */
+function xzgClampPanelToCanvas(panel, left, top) {
+    try {
+        const rect = app.canvas?.canvas?.getBoundingClientRect();
+        const pad = 8;
+        const w = panel?.offsetWidth || 285;
+        const h = panel?.offsetHeight || 420;
+        const area = rect && rect.width > 80 && rect.height > 80
+            ? rect
+            : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+        const maxLeft = Math.max(area.left + pad, area.right - w - pad);
+        const maxTop = Math.max(area.top + pad, area.bottom - h - pad);
+        return {
+            left: Math.max(area.left + pad, Math.min(maxLeft, Number.isFinite(left) ? left : area.left + pad)),
+            top: Math.max(area.top + pad, Math.min(maxTop, Number.isFinite(top) ? top : area.top + pad)),
+        };
+    } catch (e) {
+        return { left, top };
+    }
+}
+
 /** 节点拖动→编组跟随会话：一旦某编组开始跟随，本次鼠标按下到松开期间
  *  不再因自动收纳新节点 / 碰到外部节点 而中途停止跟随。
  *  会话在全局 mousedown 捕获（非编组按钮/锁按钮/面板）开始准备，
@@ -587,8 +613,7 @@ const XZGGroup = {
         const o = document.createElement('div');
         o.id = 'xzg-group-overlay';
         const fadeDur = this.fadeOutDuration / 1000;
-        o.style.cssText = `position:fixed;pointer-events:none;z-index:10;overflow:visible;transition:opacity ${fadeDur}s ease;clip-path:inset(0 0 0 0);`;
-        document.body.appendChild(o);
+        o.style.cssText = `position:fixed;pointer-events:none;z-index:0;overflow:visible;transition:opacity ${fadeDur}s ease;clip-path:inset(0 0 0 0);`;
         this.overlay = o;
     },
 
@@ -600,7 +625,11 @@ const XZGGroup = {
 
     syncOverlayPosition() {
         const c = app?.canvas?.canvas;
-        if (!c || !this.overlay) return;
+        if (!c?.parentElement || !this.overlay) return;
+        // Keep group controls above the canvas pixels and below floating tools.
+        if (this.overlay.parentElement !== c.parentElement) {
+            c.insertAdjacentElement('afterend', this.overlay);
+        }
         const r = c.getBoundingClientRect();
         this.overlay.style.left = r.left + 'px';
         this.overlay.style.top = r.top + 'px';
@@ -3051,8 +3080,9 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
         const PANEL_H = 420; // 面板预估高度，用于居中计算
         const posLeft = savedPos?.left ?? Math.round(window.innerWidth / 2 - PANEL_W / 2);
         const posTop = savedPos?.top ?? Math.round(window.innerHeight / 2 - PANEL_H / 2);
+        const startPos = xzgClampPanelToCanvas({ offsetWidth: PANEL_W, offsetHeight: PANEL_H }, posLeft, posTop);
         panel.style.cssText = `
-            position: fixed; left:${posLeft}px; top:${posTop}px; z-index: 100001;
+            position: fixed; left:${startPos.left}px; top:${startPos.top}px; z-index: 100001;
             background: var(--comfy-menu-bg, #1e1e1e);
             border: 1px solid var(--border-color, #333);
             border-radius: 10px; padding: 10px 12px;
@@ -3366,11 +3396,10 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
             if (!dragging) return;
             let newLeft = e.clientX - dragOX;
             let newTop = e.clientY - dragOY;
-            // 限制面板不被拖出屏幕
-            newLeft = Math.max(0, Math.min(window.innerWidth - 80, newLeft));
-            newTop = Math.max(0, Math.min(window.innerHeight - 40, newTop));
-            panel.style.left = `${newLeft}px`;
-            panel.style.top = `${newTop}px`;
+            // 限制在画布可视区域：不要盖住左侧的「工作流管理器」侧栏和顶栏
+            const clamped = xzgClampPanelToCanvas(panel, newLeft, newTop);
+            panel.style.left = `${clamped.left}px`;
+            panel.style.top = `${clamped.top}px`;
             panel.style.right = 'auto';
         };
         const onUp = () => {
@@ -3411,6 +3440,28 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
         }
 
         document.body.appendChild(panel);
+
+        // 面板挂载后再按真实尺寸夹一次；侧栏开合/窗口缩放会改变画布大小，
+        // 用 ResizeObserver 跟着把面板拉回画布内，避免压在侧栏上。
+        requestAnimationFrame(() => {
+            if (!panel.isConnected) return;
+            const fit = xzgClampPanelToCanvas(panel, parseInt(panel.style.left), parseInt(panel.style.top));
+            panel.style.left = `${fit.left}px`;
+            panel.style.top = `${fit.top}px`;
+            try {
+                if (panel._xzgClampObserver) panel._xzgClampObserver.disconnect();
+                const target = app.canvas?.canvas;
+                if (target && typeof ResizeObserver === 'function') {
+                    panel._xzgClampObserver = new ResizeObserver(() => {
+                        if (!panel.isConnected) return;
+                        const next = xzgClampPanelToCanvas(panel, parseInt(panel.style.left), parseInt(panel.style.top));
+                        panel.style.left = `${next.left}px`;
+                        panel.style.top = `${next.top}px`;
+                    });
+                    panel._xzgClampObserver.observe(target);
+                }
+            } catch (e) {}
+        });
 
         // 添加宽度拖动手柄
         const resizer = document.createElement("div");
@@ -3519,6 +3570,7 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
 
     _closeTogglePanel() {
         if (this._togglePanel) {
+            try { this._togglePanel._xzgClampObserver?.disconnect(); } catch (e) {}
             this._togglePanel.remove();
             this._togglePanel = null;
         }

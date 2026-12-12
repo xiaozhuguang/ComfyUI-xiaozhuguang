@@ -41,7 +41,10 @@ def _items(values):
             for index in range(value.shape[0]):
                 yield value[index:index + 1]
         elif isinstance(value, (list, tuple)):
-            yield from value
+            # 递归展开：加载器等 OUTPUT_IS_LIST 节点在「批次」模式下输出的是
+            # 「列表里装着一个批次」([[batch]])，只拆一层会把整批当成一项，
+            # 遍历模式就退化成 1 次执行、把整批一起送进循环体。
+            yield from _items(value)
         else:
             yield value
 

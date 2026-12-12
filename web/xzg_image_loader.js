@@ -7855,8 +7855,12 @@ app.registerExtension({
                 normalizeMaxImagesWidget(getMaxImagesWidget(this));
                 if (!data.properties) data.properties = {};
                 const listWidget = getImageListWidget(this);
-                if (listWidget && listWidget.value) {
-                    data.properties.xzg_image_list = listWidget.value;
+                if (listWidget) {
+                    // 始终写入（包括空列表）：否则清空后旧值残留在 properties，
+                    // 刷新时 onConfigure 的兜底分支会把旧图片列表恢复回来。
+                    data.properties.xzg_image_list = listWidget.value || "";
+                } else {
+                    delete data.properties.xzg_image_list;
                 }
                 if (this.properties?.xzg_pose_capture_states && typeof this.properties.xzg_pose_capture_states === "object") {
                     data.properties.xzg_pose_capture_states = this.properties.xzg_pose_capture_states;
@@ -7892,19 +7896,24 @@ app.registerExtension({
                         data.widgets_values[idx] = expected;
                     }
                 }
-                // mask_data：显式保存到 properties，确保大数据不被截断
+                // mask_data：显式保存到 properties，确保大数据不被截断；
+                // 空值也要覆盖写入，避免清除遮罩后旧数据残留导致刷新后恢复
                 const maskWidget = getMaskDataWidget(this);
-                if (maskWidget && maskWidget.value) {
-                    data.properties.xzg_mask_data = maskWidget.value;
+                if (maskWidget) {
+                    data.properties.xzg_mask_data = maskWidget.value || "";
+                } else {
+                    delete data.properties.xzg_mask_data;
                 }
-                // crop_data：同样显式保存到 properties
+                // crop_data：同样显式保存到 properties（空值同样覆盖）
                 const cropWidget = getCropDataWidget(this);
-                if (cropWidget && cropWidget.value) {
-                    data.properties.xzg_crop_data = cropWidget.value;
-                    if (Array.isArray(data.widgets_values) && Array.isArray(this.widgets)) {
-                        const idx = this.widgets.indexOf(cropWidget);
-                        if (idx >= 0) data.widgets_values[idx] = cropWidget.value;
-                    }
+                if (cropWidget) {
+                    data.properties.xzg_crop_data = cropWidget.value || "";
+                } else {
+                    delete data.properties.xzg_crop_data;
+                }
+                if (cropWidget && cropWidget.value && Array.isArray(data.widgets_values) && Array.isArray(this.widgets)) {
+                    const idx = this.widgets.indexOf(cropWidget);
+                    if (idx >= 0) data.widgets_values[idx] = cropWidget.value;
                 }
                 // 放大模式残留标记：持久化原始节点大小，刷新后可恢复
                 if (this.properties?.xzg_crop_orig_size) {

@@ -249,7 +249,7 @@
 
 - **视频加载器：外部连线守卫**（`web/xzg_video_loader.js`）
   - 跳过帧数/帧数上限、自定义宽/高任一来自外部连线时，未运行工作流前不按连线值驱动红蓝杠/预览比例（未执行前读到的只是上游控件默认值），运行后由 onExecuted 的后端权威 video_info 更新
-- **视频水印检测：手工跟踪关键帧持久化**（`_xzg_watermark/nodes.py` + `web/xzg_points_editor.js`）
+- **视频水印检测：手工跟踪关键帧持久化**（`_xzg_manual_mask_tracking/manual_mask_tracking.py` + `web/xzg_points_editor.js`）
   - 切换样本帧或载入新视频不再清空手工跟踪关键帧画框，后端不再按视频切换作废采样帧号映射；关键帧框与 sample_idx 保留，换视频后仍按上次画框生成遮罩
 
 ### 变更

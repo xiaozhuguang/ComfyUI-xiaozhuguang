@@ -7,7 +7,7 @@ import numpy as np
 
 
 track_outline = runpy.run_path(
-    str(Path(__file__).resolve().parents[1] / "_xzg_watermark/mask_tracking.py")
+    str(Path(__file__).resolve().parents[1] / "_xzg_manual_mask_tracking/mask_tracking.py")
 )["track_outline"]
 
 

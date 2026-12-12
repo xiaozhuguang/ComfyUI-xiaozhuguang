@@ -6,10 +6,9 @@
  *   Ctrl + Alt + Shift + L —— 节点整理
  */
 import { app } from '/scripts/app.js';
-import { planEncryptedGroups } from './lib/xzg_encrypt_topology.js';
+import { ENCRYPTED_WORKFLOW_NODE_TYPES, planEncryptedGroups } from './lib/xzg_encrypt_topology.js';
 
 const SERVER = 'lg_local';
-const LOCK_TYPE = 'LG_Lock_Local';
 const API = {
     read: `/${SERVER}/readauth`,
     update: `/${SERVER}/updateauth`,
@@ -20,7 +19,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /* ───────────── 基础工具 ───────────── */
 
 function getLockNodes() {
-    return (app.graph?._nodes || []).filter((n) => n.type === LOCK_TYPE);
+    return (app.graph?._nodes || []).filter((n) => ENCRYPTED_WORKFLOW_NODE_TYPES.includes(n.type));
 }
 
 function getHiddenWidget(node) {
@@ -229,7 +228,7 @@ async function renderRow(row, myMachineId) {
     const res = await readNode(row);
     const title = document.createElement('div');
     title.style.cssText = 'font-weight:bold;margin-bottom:6px;';
-    title.textContent = `节点 #${row.node.id} ${row.node.title || LOCK_TYPE}`;
+    title.textContent = `节点 #${row.node.id} ${row.node.title || row.node.type}`;
     box.appendChild(title);
 
     const status = document.createElement('div');

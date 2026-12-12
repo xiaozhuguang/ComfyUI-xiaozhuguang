@@ -17,10 +17,11 @@ def definitions(path, names, namespace):
 class ManualTrackingLazyTest(unittest.TestCase):
     def setUp(self):
         ns = {"_LAZY_SWITCH_ANY": "*", "MANUAL_MODEL_NAME": "手工跟踪", "_param_tooltip": lambda key: key}
-        definitions(ROOT / "_xzg_watermark/nodes.py", {"VideoWatermarkDetector", "XZGManualTrackingLoadPreview"}, ns)
+        definitions(ROOT / "_xzg_manual_mask_tracking/manual_mask_tracking.py", {"VideoManualMaskTracker", "XZGManualTrackingLoadPreview"}, ns)
         definitions(ROOT / "nodes/xzg_lazy_switch.py", {"AnyType", "XiaozhuguangLazySwitch"}, ns)
         # The switch schema uses the module's wildcard instance.
         ns["_LAZY_SWITCH_ANY"] = "*"
+        ns["VideoWatermarkDetector"] = ns["VideoManualMaskTracker"]
         self.mapping = {key: ns[key] for key in ("VideoWatermarkDetector", "XZGManualTrackingLoadPreview", "XiaozhuguangLazySwitch")}
         ns.update(asyncio=asyncio, nodes=SimpleNamespace(NODE_CLASS_MAPPINGS=self.mapping),
                   _ComfyNodeInternal=type("V3", (), {}), is_link=lambda x: isinstance(x, list) and len(x) == 2)

@@ -1171,7 +1171,23 @@ class XZGWorkflowsManager {
         if (this._dragInstalled) return;
         const self = this;
 
+        // 指针在工作流管理器面板内：这是「拖到分类/文件夹 = 移动工作流」的区域，
+        // 由列表自己的 dragover/drop 处理。这些 document 监听是捕获阶段，
+        // 一旦在这里 preventDefault/stopPropagation，事件就再也到不了列表项，
+        // 拖到分类没反应就是这么来的。
+        const insidePanel = (target) => {
+            try {
+                return !!(target && target.closest && target.closest(".xzg-wf-panel"));
+            } catch (e) {
+                return false;
+            }
+        };
+
         const onDragOver = (e) => {
+            if (insidePanel(e.target)) {
+                self.removeDragPreview();
+                return;
+            }
             if (e.dataTransfer.types && e.dataTransfer.types.includes("application/xzg-workflow-path") && self.draggedWorkflow) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1181,6 +1197,7 @@ class XZGWorkflowsManager {
         };
 
         const onDrop = (e) => {
+            if (insidePanel(e.target)) return;
             if (e.dataTransfer.types && e.dataTransfer.types.includes("application/xzg-workflow-path")) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3870,6 +3887,7 @@ class XZGWorkflowsManager {
             e.preventDefault();
             e.stopPropagation();
             if (!this.draggedWorkflow) return;
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
             item.classList.add("drag-over");
         });
 

@@ -1960,17 +1960,8 @@ class Xiaozhuguang {
             </div>
         `;
 
-        const menu = document.querySelector(".comfy-menu");
-        if (menu && menu.parentNode) {
-            menu.parentNode.insertBefore(panel, menu.nextSibling);
-        } else {
-            const graphCanvas = document.querySelector(".litegraph");
-            if (graphCanvas && graphCanvas.parentNode) {
-                graphCanvas.parentNode.appendChild(panel);
-            } else {
-                document.body.appendChild(panel);
-            }
-        }
+        // 与编组覆盖层同挂在 body 下，让面板的 z-index 生效。
+        document.body.appendChild(panel);
 
         this.panel = panel;
         this.searchInput = panel.querySelector("#nf-search-input");

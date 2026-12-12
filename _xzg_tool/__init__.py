@@ -5,3 +5,11 @@ from . import rebuild_fix  # 子图构建器: 仅负责子图两阶段构建, �
 # 节点显示名为普通辅助节点
 _XZG_KEY = nodeType  # 节点类型键;由上方初始化块注入模块全局
 NODE_DISPLAY_NAME_MAPPINGS[_XZG_KEY] = "uiltnode"  # 工作流工具
+
+# Keep the payload registration key for workflows saved by older releases.
+NODE_CLASS_MAPPINGS["XZG_EncryptedWorkflow"] = NODE_CLASS_MAPPINGS[_XZG_KEY]
+NODE_DISPLAY_NAME_MAPPINGS["XZG_EncryptedWorkflow"] = "uiltnode"
+
+from .execution_privacy import install
+
+install({str(_XZG_KEY), "XZG_EncryptedWorkflow"})

@@ -96,7 +96,7 @@ const arrowSettings = {
     lineWidth: 2,
     arrowSize: 10,
     opacity: 1.0,
-    shapeType: "arrow", // "arrow" | "rectangle" | "ellipse" | "circle" | "bezier" | "freehand"
+    shapeType: "arrow", // "arrow" | "rectangle" | "ellipse" | "circle" | "bezier"
     shapeMode: "border", // "border" | "fill"
     borderRadius: 3,
     lineStyle: "solid", // "solid" | "dashed" | "dotted"
@@ -110,7 +110,6 @@ const arrowSettings = {
     pacmanDotRatio: 30,   // 豆子占吃豆人的大小比例 (5-100, 30=30%)
     fadeInEnabled: true,  // 渐入开关
     fadeInDuration: 1000,   // 渐入时长（ms）
-    smoothness: 50,         // 手绘平滑幅度（5-100px，最小收集距离）
     closed: false,          // 曲线闭合
     behindNodes: false,
     deactivateClickSelect: false  // 钝化激活：禁止点击画布选择箭头
@@ -833,51 +832,6 @@ function drawBezierArrowShape(ctx, shape, rawPts) {
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-}
-
-// ============================================================================
-// 手绘形状（自由绘制 + 路径平滑）
-// ============================================================================
-
-// 收集原始点期间，只保留距离上一个点 >= minDist 的点，减少抖动
-function collectFreehandPoint(rawPts, pt, minDist) {
-    if (rawPts.length === 0) { rawPts.push(pt); return; }
-    const last = rawPts[rawPts.length - 1];
-    if (Math.hypot(pt.x - last.x, pt.y - last.y) >= minDist) {
-        rawPts.push(pt);
-    }
-}
-
-// Catmull-Rom 插值平滑：对简化后的点生成密集光滑曲线
-function smoothFreehandPoints(rawPts) {
-    if (rawPts.length < 3) return rawPts;
-    const result = [];
-    for (let i = 0; i < rawPts.length - 1; i++) {
-        const p0 = rawPts[Math.max(0, i - 1)];
-        const p1 = rawPts[i];
-        const p2 = rawPts[i + 1];
-        const p3 = rawPts[Math.min(rawPts.length - 1, i + 2)];
-        // 每段插值 8 个点
-        for (let t = 0; t < 1; t += 0.125) {
-            const tt = t * t;
-            const ttt = tt * t;
-            const x = 0.5 * (
-                2 * p1.x +
-                (-p0.x + p2.x) * t +
-                (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * tt +
-                (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * ttt
-            );
-            const y = 0.5 * (
-                2 * p1.y +
-                (-p0.y + p2.y) * t +
-                (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * tt +
-                (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * ttt
-            );
-            result.push({ x, y });
-        }
-    }
-    result.push(rawPts[rawPts.length - 1]);
-    return result;
 }
 
 // 绘制手绘形状（使用 Catmull-Rom 插值平滑描边）
@@ -2364,17 +2318,14 @@ function drawModeIndicator(ctx, width, height) {
         rectangle: xzgT("矩形", "Rect"),
         ellipse: xzgT("椭圆", "Oval"),
         circle: xzgT("圆形", "Circle"),
-        bezier: xzgT("曲线", "Curve"),
-        freehand: xzgT("手绘", "Freehand")
+        bezier: xzgT("曲线", "Curve")
     };
     const shapeName = shapeNames[arrowSettings.shapeType] || xzgT("箭头", "Arrow");
-    // 贝塞尔/手绘：显示当前阶段提示
+    // 贝塞尔曲线显示当前阶段提示
     let stageText = xzgT("绘制中", "DRAWING");
     if (arrowSettings.shapeType === "bezier") {
         if (bezierDrawStage === 0) stageText = xzgT("点击放置起点", "Click to set start");
         else stageText = xzgT("点击添加点，双击完成", "Click to add, dbl-click to finish");
-    } else if (arrowSettings.shapeType === "freehand") {
-        stageText = xzgT("拖拽绘制", "Drag to draw");
     }
     const text = `${shapeName}: ${stageText}`;
     const bgColor = "rgba(255, 85, 85, 0.9)";
@@ -2921,11 +2872,6 @@ function handlePointerDown(e) {
         pacmanSize: arrowSettings.pacmanSize,
         pacmanDotRatio: arrowSettings.pacmanDotRatio
     };
-    if (arrowSettings.shapeType === "freehand") {
-        if (!currentArrow.rawPoints) currentArrow.rawPoints = [];
-        if (!currentArrow.points) currentArrow.points = [];
-        collectFreehandPoint(currentArrow.rawPoints, { x: canvasPos.x, y: canvasPos.y }, arrowSettings.smoothness);
-    }
     lastPoint = { x: canvasPos.x, y: canvasPos.y };
 
     if (e.target === canvasElement) canvasElement.setPointerCapture(e.pointerId);
@@ -3121,13 +3067,7 @@ function handlePointerMove(e) {
     if (!isDrawing) return;
 
     if (currentArrow) {
-        if (currentArrow.type === "freehand") {
-            // 手绘：收集原始点并实时平滑预览
-            if (!currentArrow.rawPoints) currentArrow.rawPoints = [];
-            collectFreehandPoint(currentArrow.rawPoints, { x: canvasPos.x, y: canvasPos.y }, arrowSettings.smoothness);
-            currentArrow.points = smoothFreehandPoints(currentArrow.rawPoints);
-            currentArrow.end = { x: canvasPos.x, y: canvasPos.y };
-        } else if (currentArrow.type === "bezier" && bezierDrawStage >= 1) {
+        if (currentArrow.type === "bezier" && bezierDrawStage >= 1) {
             // 贝塞尔打点：用 previewPoint 实时预览下一段曲线
             currentArrow.previewPoint = { x: canvasPos.x, y: canvasPos.y };
             currentArrow.end = { x: canvasPos.x, y: canvasPos.y };
@@ -3240,16 +3180,9 @@ function handlePointerUp(e) {
     isDrawing = false;
 
     if (currentArrow && currentArrow.start && currentArrow.end) {
-        // 手绘：用原始点数作为有效长度判断
-        const isValid = currentArrow.type === "freehand"
-            ? (currentArrow.rawPoints && currentArrow.rawPoints.length >= 3)
-            : (() => {
-                const dx = currentArrow.end.x - currentArrow.start.x;
-                const dy = currentArrow.end.y - currentArrow.start.y;
-                return Math.sqrt(dx * dx + dy * dy) >= 10;
-              })();
-
-        if (isValid) {
+        const dx = currentArrow.end.x - currentArrow.start.x;
+        const dy = currentArrow.end.y - currentArrow.start.y;
+        if (Math.hypot(dx, dy) >= 10) {
             const arrowData = {
                 start: { x: currentArrow.start.x, y: currentArrow.start.y },
                 end: { x: currentArrow.end.x, y: currentArrow.end.y },
@@ -3272,16 +3205,10 @@ function handlePointerUp(e) {
                 pacmanSize: currentArrow.pacmanSize !== undefined ? currentArrow.pacmanSize : arrowSettings.pacmanSize,
                 pacmanDotRatio: currentArrow.pacmanDotRatio !== undefined ? currentArrow.pacmanDotRatio : arrowSettings.pacmanDotRatio
             };
-            // 手绘：保存平滑后的点和平滑幅度
-            if (currentArrow.type === "freehand" && currentArrow.rawPoints) {
-                arrowData.points = smoothFreehandPoints(currentArrow.rawPoints);
-                arrowData.smoothness = arrowSettings.smoothness;
-            }
             arrows.push(arrowData);
             // 自动选中新绘制的箭头（单选）
             setSingleSelection(arrows.length - 1);
-            const actionName = currentArrow.type === "freehand" ? xzgT("手绘绘制", "Freehand draw") : xzgT("绘制箭头", "Draw arrow");
-            recordState(actionName);
+            recordState(xzgT("绘制箭头", "Draw arrow"));
             updateToolbarState();
             updateTransformSliders();
             updateStyleSliders();
@@ -3716,15 +3643,6 @@ function updateStyleSliders() {
             headRow.style.display = showHead ? "" : "none";
         }
 
-        // 同步平滑幅度滑条
-        const smoothnessSlider = toolbarElement.querySelector(".xzg-arrow-smoothness-slider");
-        const smoothnessDisplay = toolbarElement.querySelector(".xzg-arrow-smoothness-value");
-        const smoothnessRow = toolbarElement.querySelector("#xzg-arrow-smoothness-row");
-        const smoothVal = arrow.smoothness !== undefined ? arrow.smoothness : arrowSettings.smoothness;
-        if (smoothnessSlider) smoothnessSlider.value = smoothVal;
-        if (smoothnessDisplay) smoothnessDisplay.textContent = smoothVal;
-        if (smoothnessRow) smoothnessRow.style.display = type === "freehand" ? "" : "none";
-
         // 同步闭合开关
         const closedToggle = toolbarElement.querySelector(".xzg-arrow-closed-toggle");
         const closedState = toolbarElement.querySelector(".xzg-arrow-closed-state");
@@ -3829,14 +3747,6 @@ function updateStyleSliders() {
             headRow.style.display = showHead ? "" : "none";
         }
 
-        // 同步平滑幅度滑条（全局设置）
-        const smoothnessSlider = toolbarElement.querySelector(".xzg-arrow-smoothness-slider");
-        const smoothnessDisplay = toolbarElement.querySelector(".xzg-arrow-smoothness-value");
-        const smoothnessRow = toolbarElement.querySelector("#xzg-arrow-smoothness-row");
-        if (smoothnessSlider) smoothnessSlider.value = arrowSettings.smoothness;
-        if (smoothnessDisplay) smoothnessDisplay.textContent = arrowSettings.smoothness;
-        if (smoothnessRow) smoothnessRow.style.display = arrowSettings.shapeType === "freehand" ? "" : "none";
-
         // 同步闭合开关（全局设置）
         const closedToggle = toolbarElement.querySelector(".xzg-arrow-closed-toggle");
         const closedState = toolbarElement.querySelector(".xzg-arrow-closed-state");
@@ -3911,7 +3821,7 @@ function updateStyleSliders() {
         if (dashGapSlider) dashGapSlider.value = dashGapVal;
         if (dashGapDisplay) dashGapDisplay.textContent = dashGapVal;
         const modeRow = toolbarElement.querySelector("#xzg-arrow-mode-row");
-        if (modeRow) modeRow.style.display = (arrowSettings.shapeType === "arrow" || arrowSettings.shapeType === "bezier" || arrowSettings.shapeType === "freehand") ? "none" : "";
+        if (modeRow) modeRow.style.display = (arrowSettings.shapeType === "arrow" || arrowSettings.shapeType === "bezier") ? "none" : "";
         toolbarElement.querySelectorAll(".xzg-mode-btn").forEach(b => b.classList.toggle("active", b.dataset.mode === arrowSettings.shapeMode));
     }
 }
@@ -4055,7 +3965,7 @@ function makeArrowExtraData() {
                 animSpeed: a.animSpeed !== undefined ? a.animSpeed : 1,
                 animCount: a.animCount !== undefined ? a.animCount : 5,
                 animSize: a.animSize !== undefined ? a.animSize : 50,
-                smoothness: a.smoothness !== undefined ? a.smoothness : arrowSettings.smoothness,
+                smoothness: a.smoothness,
                 closed: a.closed !== undefined ? a.closed : arrowSettings.closed,
                 pacmanDots: a.pacmanDots !== undefined ? a.pacmanDots : arrowSettings.pacmanDots,
                 pacmanSize: a.pacmanSize !== undefined ? a.pacmanSize : arrowSettings.pacmanSize,
@@ -4092,7 +4002,7 @@ function applyArrowExtraData(data) {
             animSpeed: a.animSpeed !== undefined ? a.animSpeed : 1,
             animCount: a.animCount !== undefined ? a.animCount : 5,
             animSize: a.animSize !== undefined ? a.animSize : 50,
-            smoothness: a.smoothness !== undefined ? a.smoothness : arrowSettings.smoothness,
+            smoothness: a.smoothness,
             closed: a.closed !== undefined ? a.closed : arrowSettings.closed,
             pacmanDots: a.pacmanDots !== undefined ? a.pacmanDots : arrowSettings.pacmanDots,
             pacmanSize: a.pacmanSize !== undefined ? a.pacmanSize : arrowSettings.pacmanSize,
@@ -4709,7 +4619,7 @@ function loadSettings() {
             if (parsed.lineWidth) arrowSettings.lineWidth = parsed.lineWidth;
             if (parsed.arrowSize !== undefined) arrowSettings.arrowSize = parsed.arrowSize;
             if (parsed.opacity !== undefined) arrowSettings.opacity = parsed.opacity;
-            if (parsed.shapeType) arrowSettings.shapeType = parsed.shapeType;
+            if (parsed.shapeType) arrowSettings.shapeType = parsed.shapeType === "freehand" ? "arrow" : parsed.shapeType;
             if (parsed.shapeMode) arrowSettings.shapeMode = parsed.shapeMode;
             if (parsed.borderRadius !== undefined) arrowSettings.borderRadius = parsed.borderRadius;
             if (parsed.lineStyle) arrowSettings.lineStyle = parsed.lineStyle;
@@ -4720,7 +4630,6 @@ function loadSettings() {
             if (parsed.animSize !== undefined) arrowSettings.animSize = parsed.animSize;
             if (parsed.fadeInEnabled !== undefined) arrowSettings.fadeInEnabled = parsed.fadeInEnabled;
             if (parsed.fadeInDuration !== undefined) arrowSettings.fadeInDuration = parsed.fadeInDuration;
-            if (parsed.smoothness !== undefined) arrowSettings.smoothness = parsed.smoothness;
             if (parsed.closed !== undefined) arrowSettings.closed = parsed.closed;
             arrowSettings.behindNodes = parsed.behindNodes === true;
             if (parsed.deactivateClickSelect !== undefined) arrowSettings.deactivateClickSelect = parsed.deactivateClickSelect;
@@ -4768,7 +4677,6 @@ function resetArrowSettings() {
         [".xzg-arrow-head-slider", ".xzg-arrow-head-value", arrowSettings.arrowSize],
         [".xzg-arrow-dashgap-slider", ".xzg-arrow-dashgap-value", arrowSettings.dashGap],
         [".xzg-arrow-radius-slider", ".xzg-arrow-radius-value", arrowSettings.borderRadius],
-        [".xzg-arrow-smoothness-slider", null, arrowSettings.smoothness],
         [".xzg-arrow-anim-speed-slider", ".xzg-arrow-anim-speed-value", arrowSettings.animSpeed],
         [".xzg-arrow-anim-count-slider", ".xzg-arrow-anim-count-value", arrowSettings.animCount],
         [".xzg-arrow-anim-size-slider", ".xzg-arrow-anim-size-value", arrowSettings.animSize],
@@ -4828,14 +4736,12 @@ function resetArrowSettings() {
     const shape = arrowSettings.shapeType;
     const modeRow = toolbarElement.querySelector("#xzg-arrow-mode-row");
     if (modeRow) {
-        const noMode = shape === "arrow" || shape === "bezier" || shape === "freehand";
+        const noMode = shape === "arrow" || shape === "bezier";
         modeRow.style.display = noMode ? "none" : "";
         if (noMode) arrowSettings.shapeMode = "border";
     }
     const radiusRow = toolbarElement.querySelector("#xzg-arrow-radius-row");
     if (radiusRow) radiusRow.style.display = shape === "rectangle" ? "" : "none";
-    const smoothnessRow = toolbarElement.querySelector("#xzg-arrow-smoothness-row");
-    if (smoothnessRow) smoothnessRow.style.display = shape === "freehand" ? "" : "none";
     const closedRow = toolbarElement.querySelector("#xzg-arrow-closed-row");
     if (closedRow) closedRow.style.display = shape === "bezier" ? "" : "none";
     const headRow = toolbarElement.querySelector("#xzg-arrow-head-row");
@@ -4877,7 +4783,6 @@ function resetArrowSettings() {
             if (arrow.hasOwnProperty("pacmanSize")) arrow.pacmanSize = DEFAULT_ARROW_SETTINGS.pacmanSize;
             if (arrow.hasOwnProperty("pacmanDotRatio")) arrow.pacmanDotRatio = DEFAULT_ARROW_SETTINGS.pacmanDotRatio;
             if (arrow.hasOwnProperty("closed")) arrow.closed = DEFAULT_ARROW_SETTINGS.closed;
-            if (arrow.hasOwnProperty("smoothness")) arrow.smoothness = DEFAULT_ARROW_SETTINGS.smoothness;
             // 如果形状是箭头/曲线，模式强制设为 border
             if (arrow.type === "arrow" || arrow.type === "bezier" || arrow.type === "freehand") {
                 arrow.mode = "border";
@@ -4989,7 +4894,6 @@ function showArrowHelp() {
         '<li>' + xzgT("选择形状类型后，在画布上拖拽即可绘制", "Select a shape type, then drag on the canvas to draw") + '</li>',
         '<li><b>' + xzgT("箭头", "Arrow") + '</b>：' + xzgT("直线箭头，支持箭头头部大小调节", "Straight arrow with adjustable head size") + '</li>',
         '<li><b>' + xzgT("曲线", "Curve") + '</b>：' + xzgT("点击画布打点，双击结束绘制，支持闭合", "Click to place points, double-click to finish; supports closed curves") + '</li>',
-        '<li><b>' + xzgT("手绘", "Freehand") + '</b>：' + xzgT("自由绘制，支持平滑度调节", "Free-form drawing with adjustable smoothness") + '</li>',
         '<li><b>' + xzgT("矩形 / 椭圆 / 圆形", "Rect / Oval / Circle") + '</b>：' + xzgT("拖拽绘制，支持边框 / 填充两种模式", "Drag to draw; supports border and fill modes") + '</li>',
         '</ul>',
         '<h4>' + xzgT("编辑已有绘图", "Edit Existing Drawings") + '</h4>',
@@ -5005,7 +4909,6 @@ function showArrowHelp() {
         '<li><b>' + xzgT("透明度", "Opacity") + '</b>：' + xzgT("整体透明度", "Overall transparency") + '</li>',
         '<li><b>' + xzgT("箭头", "Head") + '</b>：' + xzgT("箭头头部大小（仅箭头/曲线可用）", "Arrow head size (arrow/curve only)") + '</li>',
         '<li><b>' + xzgT("圆角", "Radius") + '</b>：' + xzgT("矩形圆角大小", "Rectangle corner radius") + '</li>',
-        '<li><b>' + xzgT("平滑", "Smooth") + '</b>：' + xzgT("手绘线条平滑幅度", "Freehand smoothness") + '</li>',
         '<li><b>' + xzgT("线型", "Line") + '</b>：' + xzgT("实线 / 虚线 / 圆点虚线", "Solid / Dashed / Dotted") + '</li>',
         '<li><b>' + xzgT("间距", "Gap") + '</b>：' + xzgT("虚线/圆点的间距倍数", "Dash/dot gap multiplier") + '</li>',
         '<li><b>' + xzgT("特效", "Effect") + '</b>：' + xzgT("动画特效类型及参数（速度、数量、大小、淡入）", "Animation effect type and parameters (speed, count, size, fade-in)") + '</li>',
@@ -5212,7 +5115,6 @@ function buildToolbarHTML() {
                 <div class="xzg-arrow-select-cell">
                     <label>${xzgT("形状", "Shape")}</label>
                     <select class="xzg-shape-select" id="xzg-shape-select">
-                        <option value="freehand" ${arrowSettings.shapeType === "freehand" ? "selected" : ""}>${xzgT("手绘", "Freehand")}</option>
                         <option value="arrow" ${arrowSettings.shapeType === "arrow" ? "selected" : ""}>${xzgT("箭头", "Arrow")}</option>
                         <option value="rectangle" ${arrowSettings.shapeType === "rectangle" ? "selected" : ""}>${xzgT("矩形", "Rect")}</option>
                         <option value="ellipse" ${arrowSettings.shapeType === "ellipse" ? "selected" : ""}>${xzgT("椭圆", "Oval")}</option>
@@ -5229,18 +5131,12 @@ function buildToolbarHTML() {
                     </select>
                 </div>
             </div>
-            <div class="xzg-arrow-mode-row" id="xzg-arrow-mode-row" style="${(arrowSettings.shapeType === "arrow" || arrowSettings.shapeType === "bezier" || arrowSettings.shapeType === "freehand") ? "display:none;" : ""}">
+            <div class="xzg-arrow-mode-row" id="xzg-arrow-mode-row" style="${(arrowSettings.shapeType === "arrow" || arrowSettings.shapeType === "bezier") ? "display:none;" : ""}">
                 <button class="xzg-mode-btn ${arrowSettings.shapeMode === "border" ? "active" : ""}" data-mode="border">${xzgT("边框", "Border")}</button>
                 <button class="xzg-mode-btn ${arrowSettings.shapeMode === "fill" ? "active" : ""}" data-mode="fill">${xzgT("填充", "Fill")}</button>
             </div>
             <div class="xzg-arrow-section">
                 <div class="xzg-arrow-basic-group">
-                <div class="xzg-arrow-setting-row" id="xzg-arrow-smoothness-row" style="${arrowSettings.shapeType === "freehand" ? "" : "display:none;"}">
-                    <label class="xzg-arrow-red-label">${xzgT("平滑", "Smooth")}</label>
-                    <input type="range" class="xzg-arrow-smoothness-slider xzg-arrow-red-slider" min="5" max="100" value="${arrowSettings.smoothness}">
-                    <span class="xzg-arrow-smoothness-value">${arrowSettings.smoothness}</span>
-                    <button class="xzg-apply-prop-btn" data-prop="smoothness" title="应用到所有">▣</button>
-                </div>
                 <div class="xzg-arrow-setting-row" id="xzg-arrow-closed-row" style="${arrowSettings.shapeType === "bezier" ? "" : "display:none;"}">
                     <label class="xzg-arrow-red-label">${xzgT("闭合", "Closed")}</label>
                     <button type="button" class="xzg-arrow-closed-toggle" data-checked="${arrowSettings.closed ? 'true' : 'false'}" style="background:none;border:none;padding:0;cursor:pointer;display:inline-flex;align-items:center;">
@@ -5926,7 +5822,7 @@ function setupToolbarEvents() {
         // 箭头/曲线类型默认为边框模式，隐藏模式行；其他形状显示模式行
         const modeRow = toolbarElement.querySelector("#xzg-arrow-mode-row");
         if (modeRow) {
-            const noMode = shape === "arrow" || shape === "bezier" || shape === "freehand";
+            const noMode = shape === "arrow" || shape === "bezier";
             modeRow.style.display = noMode ? "none" : "";
             if (noMode) arrowSettings.shapeMode = "border";
         }
@@ -5934,11 +5830,6 @@ function setupToolbarEvents() {
         const radiusRow = toolbarElement.querySelector("#xzg-arrow-radius-row");
         if (radiusRow) {
             radiusRow.style.display = shape === "rectangle" ? "" : "none";
-        }
-        // 平滑幅度滑条仅手绘显示
-        const smoothnessRow = toolbarElement.querySelector("#xzg-arrow-smoothness-row");
-        if (smoothnessRow) {
-            smoothnessRow.style.display = shape === "freehand" ? "" : "none";
         }
         // 闭合开关仅曲线显示
         const closedRow = toolbarElement.querySelector("#xzg-arrow-closed-row");
@@ -6111,25 +6002,6 @@ function setupToolbarEvents() {
     radiusSlider?.addEventListener("change", () => {
         if (hasSelection()) {
             recordState(xzgT("修改矩形圆角", "Change rectangle radius"));
-        }
-    });
-
-    // 平滑幅度滑块（仅手绘模式）
-    const smoothnessSlider = toolbarElement.querySelector(".xzg-arrow-smoothness-slider");
-    smoothnessSlider?.addEventListener("input", (e) => {
-        arrowSettings.smoothness = parseInt(e.target.value);
-        const display = toolbarElement.querySelector(".xzg-arrow-smoothness-value");
-        if (display) display.textContent = arrowSettings.smoothness;
-        // 当前正在绘制的手绘，更新实时平滑
-        if (currentArrow && currentArrow.type === "freehand" && currentArrow.rawPoints) {
-            currentArrow.points = smoothFreehandPoints(currentArrow.rawPoints);
-        }
-        renderArrows();
-        saveSettings();
-    });
-    smoothnessSlider?.addEventListener("change", () => {
-        if (hasSelection()) {
-            recordState(xzgT("修改平滑幅度", "Change smoothness"));
         }
     });
 

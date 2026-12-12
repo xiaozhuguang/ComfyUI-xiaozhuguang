@@ -30,7 +30,7 @@
  */
 
 import { app } from "../../../scripts/app.js";
-import { planEncryptedGroups } from './lib/xzg_encrypt_topology.js';
+import { ENCRYPTED_WORKFLOW_NODE_TYPES, planEncryptedGroups } from './lib/xzg_encrypt_topology.js';
 
 // 匹配组合菜单的识别词（unicode 转义，不落明文）
 const MENU_KEYWORDS = ["\u52a0\u5bc6\u8282\u70b9\u7ec4"];
@@ -211,7 +211,7 @@ function shrinkTargetNodes() {
 }
 
 // ---------- 加密节点默认外观修复 ----------
-// 混淆核心在 LG_Lock_Local.onNodeCreated 里把节点 bgcolor 硬编码为深红 "#6f0c0c"
+// 加密节点的 onNodeCreated 会将 bgcolor 设为深红 "#6f0c0c"
 // (运行时拼接,故源码里搜不到该色值)。需求:加密节点默认应为"无色"——即保持
 // ComfyUI 默认节点外观(renderingBgColor 回退到 NODE_DEFAULT_BGCOLOR)。
 // 这里在轮询里兜底:只要 bgcolor 仍是该插件默认红就清空恢复默认;
@@ -243,12 +243,12 @@ function restoreTargetNodeColors() {
 // ---------- 加密节点"默认无色"源头修复(onNodeCreated 层面) ----------
 // 场景:切换/加载工作流时,节点被创建 → 混淆核心的 onNodeCreated 立即把 bgcolor
 // 染成插件默认红 #6f0c0c,而 200ms 轮询要等下一拍才清掉,导致"先红后无色"闪一下。
-// 这里直接包装 LG_Lock_Local.prototype.onNodeCreated:原始逻辑执行完(染红之后)
+// 这里包装加密节点的 onNodeCreated:原始逻辑执行完(染红之后)
 // 立即同步清掉默认红,加载即无色,不经过轮询。轮询的 restoreTargetNodeColors
 // 保留作兜底(覆盖绕过 onNodeCreated 的极端路径)。
-function installColorFix() {
+function installColorFix(nodeType) {
   try {
-    const ctor = LiteGraph.registered_node_types["LG_Lock_Local"];
+    const ctor = LiteGraph.registered_node_types[nodeType];
     if (!ctor || !ctor.prototype || ctor.prototype.__xzgColorFixInstalled) return;
     const proto = ctor.prototype;
     const orig = proto.onNodeCreated;
@@ -318,6 +318,7 @@ function installColorFix() {
 function isTargetNode(n) {
   if (!n) return false;
   const type = String(n.type || "");
+  if (ENCRYPTED_WORKFLOW_NODE_TYPES.includes(type)) return true;
   const title = String(n.title || "");
   return (
     type.indexOf("\u004c\u0047\u005f\u004c") === 0 ||   // 目标类型前缀
@@ -942,7 +943,7 @@ setInterval(() => {
   suppressPreviewLayout();
   suppressHiddenSeed();
   shrinkTargetNodes();
-  installColorFix();
+  ENCRYPTED_WORKFLOW_NODE_TYPES.forEach(installColorFix);
   restoreTargetNodeColors();
   snapshotProtectedApi();
   watchdogProtectedApi();
