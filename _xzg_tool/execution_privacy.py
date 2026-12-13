@@ -2,6 +2,7 @@
 
 from contextvars import ContextVar
 from functools import wraps
+from inspect import signature
 
 
 _protected_nodes = ContextVar("xzg_protected_nodes", default=frozenset())
@@ -105,9 +106,15 @@ def install(node_types):
         try:
             result = await execute(self, prompt, *args, **kwargs)
             if protected:
+                # Newer ComfyUI stores history on the returned run.
+                history = getattr(result, "history_result", None)
+                if history is None:
+                    history = getattr(self, "history_result", {})
                 for key in ("outputs", "meta"):
-                    entries = self.history_result.get(key, {})
-                    self.history_result[key] = {
+                    if key not in history:
+                        continue
+                    entries = history[key]
+                    history[key] = {
                         node_id: value for node_id, value in entries.items()
                         if _owner(node_id) is None
                     }
@@ -116,9 +123,14 @@ def install(node_types):
             _private_preview.reset(preview_token)
             _protected_nodes.reset(token)
 
-    @wraps(add_message)
-    def add_public_message(self, event, data, broadcast):
-        return add_message(self, event, _public_event(event, data), broadcast)
+    if "run" in signature(add_message).parameters:
+        @wraps(add_message)
+        def add_public_message(self, run, event, data, broadcast):
+            return add_message(self, run, event, _public_event(event, data), broadcast)
+    else:
+        @wraps(add_message)
+        def add_public_message(self, event, data, broadcast):
+            return add_message(self, event, _public_event(event, data), broadcast)
 
     @wraps(send_sync)
     def send_public(self, event, data, sid=None):
