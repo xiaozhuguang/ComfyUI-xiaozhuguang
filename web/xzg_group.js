@@ -234,8 +234,18 @@ const XZGGroup = {
         if (target === graph) return [];
         if (!graph || seen.has(graph)) return null;
         seen.add(graph);
-        const opened = this._openedSubgraphs?.get(target);
-        if (opened?.graph === graph && opened.node?.subgraph === target) return [opened.node.id];
+        // Shared subgraph definitions can be instantiated more than once.
+        // Follow the active breadcrumb before searching the graph by identity.
+        const path = [];
+        const visited = new Set();
+        for (let current = target; current && !visited.has(current);) {
+            visited.add(current);
+            const opened = this._openedSubgraphs?.get(current);
+            if (opened?.node?.subgraph !== current || !opened.graph?._nodes?.includes(opened.node)) break;
+            path.unshift(opened.node.id);
+            current = opened.graph;
+            if (current === graph) return path;
+        }
         for (const node of graph._nodes || []) {
             if (!node.subgraph) continue;
             const path = this._graphExecutionPath(target, node.subgraph, seen);
@@ -754,7 +764,7 @@ const XZGGroup = {
     async queueGroupOutputNodes(gid) {
         const ids = this.getGroupOutputExecutionIds(gid);
         if (!ids.length) return false;
-        try { await app.queuePrompt(0, 1, ids); return true; }
+        try { return (await app.queuePrompt(0, 1, ids)) !== false; }
         catch (e) { console.error('[小珠光编组] 执行编组内节点失败:', e); return false; }
     },
 

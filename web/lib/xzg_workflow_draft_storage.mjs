@@ -19,11 +19,12 @@ export async function installWorkflowDraftStorage() {
 
 async function initialize() {
     const storage = localStorage;
-    const prototype = Storage.prototype;
+    const base = Object.getPrototypeOf(storage);
+    const prototype = Object.create(base);
     const original = {
         getItem: prototype.getItem, setItem: prototype.setItem,
         removeItem: prototype.removeItem, key: prototype.key, clear: prototype.clear,
-        length: Object.getOwnPropertyDescriptor(prototype, "length"),
+        length: Object.getOwnPropertyDescriptor(Storage.prototype, "length"),
     };
     const db = await new Promise((resolve, reject) => {
         const request = indexedDB.open("xzg-workflow-drafts", 1);
@@ -226,6 +227,8 @@ async function initialize() {
         }
         return original.clear.call(this);
     };
+    // Keep sessionStorage and other Storage instances on their original prototype.
+    Object.setPrototypeOf(storage, prototype);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") flush();

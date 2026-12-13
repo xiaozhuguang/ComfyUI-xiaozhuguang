@@ -574,8 +574,10 @@ class VideoManualMaskTracker:
         # 只有用过的轨道才会进 mask，槽位会被压缩（只画 1、4 时槽位是 0、1）。
         # 槽位 → 轨道号的映射交给下游「小珠光跟踪遮罩颜色选择」节点用 color_order 声明，
         # 本节点保持单输出（只出遮罩批次），不给工作流多加端口。
-        # 矩形和多边形均绘制二值遮罩，直接写入最终的 float32 输出。
-        masks = np.zeros((len(track_slots), n, H, W), dtype=np.float32)
+        # 矩形和多边形均绘制二值遮罩，直接写入最终输出。
+        # 用 uint8（1 字节/像素）而不是 float32（4 字节/像素）：8 槽 × 141 帧 × 1080p
+        # 从 8.7GB 降到 2.2GB，值与 0/1 浮点完全等价；下游「颜色选择/蒙版预览」都按需转浮点。
+        masks = np.zeros((len(track_slots), n, H, W), dtype=np.uint8)
         for track_index, track_id, kf_actual, keys, auto_frames in active_tracks:
             track_mask = masks[track_slots[track_index]]
 
@@ -642,7 +644,7 @@ class VideoManualMaskTracker:
                 track_mask[t, max(0, y1 - margin):min(H, y2 + margin),
                            max(0, x1 - margin):min(W, x2 + margin)] = 1.0
 
-        mask_batch = torch.from_numpy(masks)
+        mask_batch = torch.from_numpy(masks)   # uint8 (槽, 帧, 高, 宽)，值为 0/1
 
         print(f"[小珠光视频遮罩手工跟踪] 完成: {n}帧, 模式=manual(手工跟踪), "
               f"耗时 {time.time() - t_start:.2f}s")
@@ -746,8 +748,14 @@ class XZGSelectTrackedMask:
             slots = list(range(1, slot_count + 1))
         slot_str = ",".join(str(value) for value in slots)
         if not 0 <= color_index < len(mask_batch):
-            return (mask_batch.new_zeros(mask_batch.shape[1:]), slot_str)
-        return (mask_batch[color_index], slot_str)
+            return (torch.zeros(tuple(mask_batch.shape[1:]), dtype=torch.float32,
+                                device=mask_batch.device), slot_str)
+        picked = mask_batch[color_index]
+        # 上游遮罩批次用 uint8 省内存，这里切出来的槽位统一转回 float32（MASK 的通用格式），
+        # 保证接到第三方蒙版节点时行为和以前完全一致。
+        if picked.dtype != torch.float32:
+            picked = picked.float()
+        return (picked, slot_str)
 
 
 NODE_CLASS_MAPPINGS = {

@@ -1,3 +1,4 @@
+import { queueScoped, executionId } from "./lib/xzg_scoped_queue.mjs";
 /**
  * VNCCS Pose Studio - Combined mesh editor and multi-pose generator
  * 
@@ -11540,12 +11541,10 @@ if (Array.isArray(this.poseCaptures) && this.activeTab < this.poseCaptures.lengt
 
 // === ComfyUI Extension Registration ===
 async function runPoseStudioToDownstreamOutput(node, { openEditorAfterImport = false, uploadedImageName = null } = {}) {
-    const nodeId = String(node.id);
-    const originalQueuePrompt = api.queuePrompt;
-    const queuePromptForNode = async function (number, prompt, ...args) {
+    const nodeId = executionId(app, node);
+    await queueScoped(app, api, prompt => {
         const source = prompt?.output;
         if (!source?.[nodeId]) {
-            api.queuePrompt = originalQueuePrompt;
             throw new Error("当前工作流中找不到此节点。");
         }
 
@@ -11607,15 +11606,14 @@ async function runPoseStudioToDownstreamOutput(node, { openEditorAfterImport = f
             };
             target = { id: sinkId };
         } else {
-            target = app.graph._nodes?.find(candidate =>
-                String(candidate.id) !== nodeId
-                && reachable.has(String(candidate.id))
+            target = (node.graph ?? app.graph)._nodes?.find(candidate =>
+                executionId(app, candidate) !== nodeId
+                && reachable.has(executionId(app, candidate))
                 && candidate.constructor?.nodeData?.output_node
-                && source[String(candidate.id)]
+                && source[executionId(app, candidate)]
             );
         }
         if (!target) {
-            api.queuePrompt = originalQueuePrompt;
             throw new Error("请将 images 输出连接到下游预览图像或保存图像节点，再执行。");
         }
 
@@ -11636,7 +11634,8 @@ async function runPoseStudioToDownstreamOutput(node, { openEditorAfterImport = f
             };
             Object.values(source[id].inputs || {}).forEach(visitInput);
         };
-        addNode(String(target.id));
+        const targetId = target.graph ? executionId(app, target) : String(target.id);
+        addNode(targetId);
         if (openEditorAfterImport) {
             const poseDataInput = output[nodeId]?.inputs?.pose_data;
             const poseData = JSON.parse(typeof poseDataInput === "string" ? poseDataInput : "{}");
@@ -11645,16 +11644,8 @@ async function runPoseStudioToDownstreamOutput(node, { openEditorAfterImport = f
             output[nodeId].inputs.pose_data = JSON.stringify(poseData);
         }
         prompt.output = output;
-        api.queuePrompt = originalQueuePrompt;
-        return originalQueuePrompt.call(api, number, prompt, ...args);
-    };
-
-    try {
-        api.queuePrompt = queuePromptForNode;
-        await app.queuePrompt(0);
-    } finally {
-        if (api.queuePrompt === queuePromptForNode) api.queuePrompt = originalQueuePrompt;
-    }
+        return [targetId];
+    });
 }
 
 try {

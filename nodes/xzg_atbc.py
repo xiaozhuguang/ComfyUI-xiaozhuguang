@@ -740,6 +740,8 @@ class XiaozhuguangATBC:
     def _normalize_mask_input(mask):
         if mask is None:
             return None
+        if not mask.is_floating_point():
+            mask = mask.float()      # 上游遮罩可能用 uint8 省内存，这里统一按 0-1 浮点处理
         if mask.ndim in (2, 3):
             return mask
         if mask.ndim == 4:

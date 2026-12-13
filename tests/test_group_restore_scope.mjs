@@ -8,7 +8,7 @@ function harness() {
     const root = { extra: {}, _nodes: [] };
     const app = { graph: root, canvas: { graph: root }, registerExtension() {} };
     const frames = [];
-    const context = vm.createContext({ app, window: {}, performance: { now: () => 0 }, console: { log() {} },
+    const context = vm.createContext({ app, window: {}, xzgT: text => text, performance: { now: () => 0 }, console: { log() {} },
         requestAnimationFrame(callback) { frames.push(callback); },
         localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} } });
     vm.runInContext(source.replace(/^import .*;\r?\n/gm, '') + '\nglobalThis.group = XZGGroup;', context);
@@ -20,6 +20,18 @@ function harness() {
     return { root, app, group, frames, clock: context.performance };
 }
 const backup = () => ({ id: 'parent', title: 'Main group', nodeIds: [1], bounds: { x: 10, y: 20, w: 600, h: 400 } });
+
+test('group forwards nested output IDs and reports a rejected submission', async () => {
+    const { app, group, root } = harness();
+    const child = {_nodes: []};
+    root._nodes.push({id: 35, subgraph: child});
+    group._activeGraph = child;
+    group.getGroupNodes = () => [{id: 8, constructor: {nodeData: {output_node: true}}}];
+    let targets;
+    app.queuePrompt = async (_, count, ids) => { targets = ids; return false; };
+    assert.equal(await group.queueGroupOutputNodes('g'), false);
+    assert.deepEqual([...targets], ['35:8']);
+});
 
 test('canvas redraw commits group geometry and opacity together during zoom', () => {
     const { app, group, frames, clock } = harness();

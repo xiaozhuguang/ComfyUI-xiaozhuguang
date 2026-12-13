@@ -910,7 +910,7 @@
   },
   "XiaozhuguangImageMaskPreview": {
     "display_name": "XZG Image-Mask Preview",
-    "description": "Always passthrough: returns the composite directly without saving previews. Image-only passes through; mask-only outputs grayscale; with both, the masked region is composited (solid color / mosaic / colored mosaic / border / multi-color border) and mask_opacity controls blend strength (gradient masks supported).",
+    "description": "Always passthrough: returns the composite directly without saving previews. Image-only passes through; mask-only outputs grayscale; with both, the masked region is composited (solid color / mosaic / colored mosaic / multi-color border) and mask_opacity controls blend strength (gradient masks supported).",
     "inputs": {
       "image": { "name": "image" },
       "mask": { "name": "mask" },
@@ -920,18 +920,18 @@
       "invert_mask": { "name": "invert mask" },
       "fill_mode": {
         "name": "fill mode",
-        "tooltip": "Solid = overlay mask_color; Mosaic = pixelate the image inside the mask; Color mosaic = fixed colored blocks (color determined by block position, stable across frames); Border = outline only; Multi-color border = one color per mask slot",
+        "tooltip": "Solid = overlay mask_color; Mosaic = pixelate the image inside the mask; Color mosaic = fixed colored blocks (color determined by block position, stable across frames); Multi-color border = outline only, using mask color for a plain mask and one color per slot for a color mask batch",
         "options": {
           "纯色": { "text": "Solid" },
           "马赛克": { "text": "Mosaic" },
           "彩色马赛克": { "text": "Color Mosaic" },
-          "边框": { "text": "Border" },
           "多色边框": { "text": "Multi-color Border" }
         }
       },
       "mosaic_block": { "name": "mosaic block size", "tooltip": "Block size in pixels for mosaic / color mosaic; only applies to those modes" },
-      "border_width": { "name": "border width", "tooltip": "Border thickness in pixels for Border / Multi-color Border" },
-      "border_colors": { "name": "border colors", "tooltip": "Semicolon-separated palette applied per color slot, cycling when short; e.g. #e6534a;#43b860;#dfb92b" }
+      "border_width": { "name": "border width", "tooltip": "Border thickness in pixels for Multi-color Border" },
+      "border_colors": { "name": "border colors", "tooltip": "Semicolon-separated palette applied per color slot, cycling when short; e.g. #e6534a;#43b860;#dfb92b" },
+      "border_fill": { "name": "multi-color fill", "tooltip": "0 = outline only; 1 = fill the whole mask with that slot's color; values in between give a translucent fill. Fill shares the outline color and respects mask opacity" }
     },
     "outputs": {
       "0": { "name": "composite" }

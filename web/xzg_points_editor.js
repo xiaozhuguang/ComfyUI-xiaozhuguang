@@ -1,3 +1,4 @@
+import { queueScoped, executionId, isPartialRun } from "./lib/xzg_scoped_queue.mjs";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { xzgT } from "./xzg_i18n.js";
@@ -14,7 +15,7 @@ api.addEventListener("xzg_manual_tracking_empty", ({detail}) => {
 const queueMaskHistory = api.queuePrompt;
 api.queuePrompt = async function (index, prompt, ...args) {
     const pending = [];
-    if (!prompt?.xzgExecuteToNode) {
+    if (!isPartialRun(prompt, args[0])) {
         for (const [id, entry] of Object.entries(prompt?.output || {})) {
             if (entry.class_type !== "VideoWatermarkDetector") continue;
             const node = app.graph?.getNodeById(id);
@@ -1512,16 +1513,12 @@ function wm_ensureViewer(node) {
             } : null;
             queueingUpstream = true;
             refreshTrackingButtons();
-            const targetIds = new Set([String(node.id)]);
-            const orig = api.queuePrompt;
-            const hook = async function (index, prompt, ...args) {
-                if (!prompt?.output?.[String(node.id)]) {
-                    throw new Error("当前节点未包含在执行图中，请重新加载工作流后重试");
-                }
-                if (prompt && prompt.output) {
+            try {
+                const targetId = executionId(app, node);
+                await queueScoped(app, api, prompt => {
                     const oldOutput = prompt.output;
+                    if (!oldOutput?.[targetId]) throw new Error("当前节点未包含在执行图中，请重新加载工作流后重试");
                     const newOutput = {};
-                    const targetId = String(node.id);
                     const inputs = {...oldOutput[targetId].inputs};
                     if (request) {
                         if (!Array.isArray(inputs.external_mask)) throw new Error("请先连接外部遮罩");
@@ -1552,24 +1549,16 @@ function wm_ensureViewer(node) {
                         const ins = newOutput[id2].inputs || {};
                         for (const k of Object.keys(ins)) collect(ins[k]);
                     };
-                    for (const id of targetIds) addNode(id);
+                    addNode(targetId);
                     prompt.output = newOutput;
-                    // 前端批处理拦截器必须放行本次局部执行，不能重新启动整条工作流。
-                    prompt.xzgExecuteToNode = String(node.id);
-                }
-                if (api.queuePrompt === hook) api.queuePrompt = orig;
-                return orig.call(api, index, prompt, ...args);
-            };
-            try {
-                api.queuePrompt = hook;
-                await app.queuePrompt(0);
+                    return [targetId];
+                });
             } catch (err) {
                 if (request && pendingMaskImport === request) pendingMaskImport = null;
                 if (request) trackingNotice(err.message || "外部遮罩导入请求失败", "warn");
                 console.error("[小珠光视频遮罩手工跟踪] 执行失败:", err);
                 hideProgress();
             } finally {
-                if (api.queuePrompt === hook) api.queuePrompt = orig;
                 queueingUpstream = false;
                 refreshTrackingButtons();
             }

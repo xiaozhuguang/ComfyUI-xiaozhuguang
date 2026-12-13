@@ -1,3 +1,4 @@
+import { isPartialRun } from "./lib/xzg_scoped_queue.mjs";
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 import { videoQueuePrompts } from "./lib/xzg_multi_video_queue.mjs";
@@ -181,7 +182,7 @@ app.registerExtension({
             const nodes = (app.graph?._nodes || []).filter(node => node.type === NODE_TYPE
                 && node.mode !== 4 && node.properties?.xzgMultiVideo
                 && prompt?.output?.[String(node.id)]);
-            if (prompt?.xzgExecuteToNode || !nodes.length) return queuePrompt.call(this, index, prompt, ...rest);
+            if (isPartialRun(prompt, rest[0]) || !nodes.length) return queuePrompt.call(this, index, prompt, ...rest);
             if (submitting) throw new Error("视频队列正在提交，请等待提交完成。");
             if (nodes.length > 1) throw new Error("一次运行仅支持一个开启多视频队列的加载器。");
             if (Object.values(prompt.output).some(n => n.class_type === "XiaozhuguangVideoScheduler")) {

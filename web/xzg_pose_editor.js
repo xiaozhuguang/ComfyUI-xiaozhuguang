@@ -1,3 +1,4 @@
+import { queueScoped, executionId } from "./lib/xzg_scoped_queue.mjs";
 import { app } from '/scripts/app.js';
 import { api } from '/scripts/api.js';
 
@@ -181,75 +182,67 @@ function openEditor(node) {
 }
 
 async function runToNode(node) {
-    const nodeId = String(node.id);
-    const originalQueuePrompt = api.queuePrompt;
-    const queuePromptForNode = async function (number, prompt, ...args) {
-        if (!prompt?.output?.[nodeId]) {
-            api.queuePrompt = originalQueuePrompt;
-            throw new Error('当前工作流中找不到此节点');
-        }
-        const source = prompt.output;
-        const downstream = new Map();
-        const addConsumerLinks = (value, consumerId) => {
-            if (!Array.isArray(value)) return;
-            const upstreamId = value.length ? String(value[0]) : '';
-            if (source[upstreamId]) {
-                if (!downstream.has(upstreamId)) downstream.set(upstreamId, new Set());
-                downstream.get(upstreamId).add(consumerId);
-                return;
+    try {
+        const nodeId = executionId(app, node);
+        await queueScoped(app, api, prompt => {
+            if (!prompt?.output?.[nodeId]) {
+                throw new Error('当前工作流中找不到此节点');
             }
-            value.forEach(item => addConsumerLinks(item, consumerId));
-        };
-        for (const [consumerId, promptNode] of Object.entries(source)) {
-            for (const value of Object.values(promptNode.inputs || {})) addConsumerLinks(value, String(consumerId));
-        }
-        const reachable = new Set([nodeId]);
-        const queue = [nodeId];
-        while (queue.length) {
-            const currentId = queue.shift();
-            for (const consumerId of downstream.get(currentId) || []) {
-                if (reachable.has(consumerId)) continue;
-                reachable.add(consumerId);
-                queue.push(consumerId);
-            }
-        }
-        const target = app.graph._nodes?.find(candidate =>
-            reachable.has(String(candidate.id)) && candidate.constructor?.nodeData?.output_node && source[String(candidate.id)]
-        );
-        if (!target) {
-            api.queuePrompt = originalQueuePrompt;
-            throw new Error('请将 image 输出连接到下游输出节点，再执行；若惰性开关选择假分支，姿势编辑器会被跳过。');
-        }
-        const output = {};
-        const visited = new Set();
-        const addNode = id => {
-            id = String(id);
-            if (visited.has(id) || !source[id]) return;
-            visited.add(id);
-            output[id] = source[id];
-            const visitInput = value => {
+            const source = prompt.output;
+            const downstream = new Map();
+            const addConsumerLinks = (value, consumerId) => {
                 if (!Array.isArray(value)) return;
-                if (value.length && source[String(value[0])]) {
-                    addNode(value[0]);
+                const upstreamId = value.length ? String(value[0]) : '';
+                if (source[upstreamId]) {
+                    if (!downstream.has(upstreamId)) downstream.set(upstreamId, new Set());
+                    downstream.get(upstreamId).add(consumerId);
                     return;
                 }
-                value.forEach(visitInput);
+                value.forEach(item => addConsumerLinks(item, consumerId));
             };
-            Object.values(source[id].inputs || {}).forEach(visitInput);
-        };
-        addNode(String(target.id));
-        prompt.output = output;
-        api.queuePrompt = originalQueuePrompt;
-        return originalQueuePrompt.call(api, number, prompt, ...args);
-    };
-
-    try {
-        api.queuePrompt = queuePromptForNode;
-        await app.queuePrompt(0);
+            for (const [consumerId, promptNode] of Object.entries(source)) {
+                for (const value of Object.values(promptNode.inputs || {})) addConsumerLinks(value, String(consumerId));
+            }
+            const reachable = new Set([nodeId]);
+            const queue = [nodeId];
+            while (queue.length) {
+                const currentId = queue.shift();
+                for (const consumerId of downstream.get(currentId) || []) {
+                    if (reachable.has(consumerId)) continue;
+                    reachable.add(consumerId);
+                    queue.push(consumerId);
+                }
+            }
+            const target = (node.graph ?? app.graph)._nodes?.find(candidate =>
+                reachable.has(executionId(app, candidate)) && candidate.constructor?.nodeData?.output_node && source[executionId(app, candidate)]
+            );
+            if (!target) {
+                throw new Error('请将 image 输出连接到下游输出节点，再执行；若惰性开关选择假分支，姿势编辑器会被跳过。');
+            }
+            const output = {};
+            const visited = new Set();
+            const addNode = id => {
+                id = String(id);
+                if (visited.has(id) || !source[id]) return;
+                visited.add(id);
+                output[id] = source[id];
+                const visitInput = value => {
+                    if (!Array.isArray(value)) return;
+                    if (value.length && source[String(value[0])]) {
+                        addNode(value[0]);
+                        return;
+                    }
+                    value.forEach(visitInput);
+                };
+                Object.values(source[id].inputs || {}).forEach(visitInput);
+            };
+            const targetId = target.graph ? executionId(app, target) : String(target.id);
+            addNode(targetId);
+            prompt.output = output;
+            return [targetId];
+        });
     } catch (error) {
         showNotice(`获取姿势数据失败：${error.message}`);
-    } finally {
-        if (api.queuePrompt === queuePromptForNode) api.queuePrompt = originalQueuePrompt;
     }
 }
 

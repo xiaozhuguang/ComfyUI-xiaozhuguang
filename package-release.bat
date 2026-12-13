@@ -18,7 +18,7 @@ powershell.exe -NoLogo -NoProfile -Command ^
     "$files = @($files | Sort-Object -Unique | Where-Object {" ^
     "  $_ -notmatch '^(docs/|dist/|build/|work/|tmp[0-9a-z_]{8}/|package-release\.bat$)' -and" ^
     "  $_ -notmatch '(^|/)(\.git|\.github|\.agents|\.codex|\.aws|\.vscode|\.idea|\.qoder|\.playwright-cli|\.codebuddy-tmp|\.trae|tests?|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|[^/]+\.egg-info|node_modules|\.venv|tmp_buffer|xzg_batch_buffer|xzg_arrows)(/|$)' -and" ^
-    "  $_ -notmatch '(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\.coverage(\.[^/]*)?|python_paths\.json|xzg_shortcuts\.json|test_[^/]+\.py|[^/]+_test\.py)$|\.(pyc|pyo|swp|swo|bak(?:_[^/]*)?|log|tmp|temp|safetensors|ckpt|onnx|gguf|pth|pt)$' -and" ^
+    "  $_ -notmatch '(^|/)(\.DS_Store|Thumbs\.db|desktop\.ini|\.coverage(\.[^/]*)?|python_paths\.json|xzg_shortcuts\.json|test_[^/]+\.py|[^/]+_test\.py)$|\.(pyc|pyo|swp|swo|bak(?:[-_.][^/]*)?|log|tmp|temp|safetensors|ckpt|onnx|gguf|pth|pt)$' -and" ^
     "  (Test-Path -LiteralPath $_ -PathType Leaf)" ^
     "});" ^
     "$launcher = -join ((0x4E00,0x952E,0x5B89,0x88C5,0x4F9D,0x8D56) | ForEach-Object { [char]$_ });" ^

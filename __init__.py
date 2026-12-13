@@ -1423,7 +1423,24 @@ class _LegacyAudioSave(XiaozhuguangAudioSave):
     DEPRECATED = True
 
 
+class XZGExecuteSelected:
+    """Temporary sink for a selected intermediate node. No preview or file writes."""
+    CATEGORY = "_for_testing"
+    OUTPUT_NODE = True
+    RETURN_TYPES = ()
+    FUNCTION = "consume"
+    INPUT_IS_LIST = True
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"value": (any_type,)}}
+
+    def consume(self, value):
+        return ()
+
+
 NODE_CLASS_MAPPINGS = {
+    "XZGExecuteSelected": XZGExecuteSelected,
     "XiaozhuguangAPITranslate": XiaozhuguangAPITranslate,
     "XiaozhuguangPointsEditor": XiaozhuguangPointsEditor,
     "XZGPointsEditorLoadPreview": XZGPointsEditorLoadPreview,

@@ -56,7 +56,9 @@ async function storageWithDrafts(physical, database, limit) {
         document: { addEventListener() {} },
     });
     vm.runInContext(source, context);
+    const nativeSet = Storage.prototype.setItem;
     await vm.runInContext("installWorkflowDraftStorage()", context);
+    assert.equal(Storage.prototype.setItem, nativeSet);
     return context.localStorage;
 }
 

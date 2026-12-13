@@ -516,6 +516,8 @@ class XiaozhuguangVideoCombine:
     def _normalize_video_frames(frames):
         if not isinstance(frames, torch.Tensor) or frames.numel() == 0:
             return None
+        if not frames.is_floating_point():
+            frames = frames.float()      # 遮罩可能用 uint8 省内存，转浮点后按 0-1 处理
         if frames.ndim == 2:
             frames = frames.unsqueeze(0)
         if frames.ndim == 3:  # MASK: B,H,W

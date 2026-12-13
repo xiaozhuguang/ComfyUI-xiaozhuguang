@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { test } from "node:test";
+import { queueScoped, executionId } from "../web/lib/xzg_scoped_queue.mjs";
 
 for (const mode of ["button", "import", "shortcut", "points-shortcut"]) {
     const points = mode === "points-shortcut";
@@ -22,10 +23,14 @@ for (const mode of ["button", "import", "shortcut", "points-shortcut"]) {
             original.track.inputs.external_mask = ["mask", 0];
         }
         let submitted;
-        const send = async (_, prompt) => { submitted = prompt; };
+        const send = async (_, prompt, options) => {
+            submitted = prompt;
+            assert.deepEqual([...options.partialExecutionTargets], ["track"]);
+            return {prompt_id: "tracking"};
+        };
         const api = { queuePrompt: send };
-        const app = { queuePrompt: async () => api.queuePrompt(0, { output: original }) };
-        const context = vm.createContext({ api, app, node: { id: "track" }, state: {trackId: 1}, queueingUpstream: false, console, hideProgress() {} });
+        const app = { queuePrompt: async (_, count, ids) => api.queuePrompt(0, { output: original }, {partialExecutionTargets: ids}) };
+        const context = vm.createContext({ api, app, queueScoped, executionId, refreshTrackingButtons() {}, node: { id: "track" }, state: {trackId: 1}, queueingUpstream: false, console, hideProgress() {} });
         vm.runInContext(code + (button ? "globalThis.run = runUpstream;" : "globalThis.run = executeNodes;"), context);
         await context.run(button ? importing : [{ id: "track", mode: 0 }], 12);
         assert.deepEqual(Object.keys(submitted.output).sort(), importing ? ["load", "mask", "track"] : ["load", "track"]);
@@ -38,6 +43,6 @@ for (const mode of ["button", "import", "shortcut", "points-shortcut"]) {
         assert.equal(submitted.output.track.class_type, points ? "XZGPointsEditorLoadPreview" : "XZGManualTrackingLoadPreview");
         assert.equal(original.track.class_type, points ? "XiaozhuguangPointsEditor" : "VideoWatermarkDetector");
         assert.equal(submitted.xzgExecuteToNode, "track");
-        assert.equal(api.queuePrompt, send);
+        assert.equal(submitted.output.unused, undefined);
     });
 }

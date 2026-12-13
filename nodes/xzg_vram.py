@@ -1,5 +1,7 @@
 """Global VRAM preparation, executed on the prompt worker before node execution."""
 import functools
+import inspect
+import logging
 import gc
 import math
 import threading
@@ -40,7 +42,10 @@ def snapshot():
 def report(stage, message, **values):
     with _lock:
         _state.update(stage=stage, message=message, updated_at=time.time(), **values)
-    PromptServer.instance.send_sync("xzg_vram_state", snapshot())
+    try:
+        PromptServer.instance.send_sync("xzg_vram_state", snapshot())
+    except Exception:
+        logging.exception("[XZG] 显存状态推送失败")
 
 @PromptServer.instance.routes.get("/xzg/vram_settings")
 async def get_settings(request):
@@ -102,11 +107,26 @@ def prepare(executor, prompt_id, config):
     except Exception as error:
         report("error", f"显存准备失败：{error}")
 
-if not getattr(execution.PromptExecutor.execute_async, "_xzg_vram_hook", False):
-    _original = execution.PromptExecutor.execute_async
+_executor = getattr(execution, "PromptExecutor", None)
+_original = getattr(_executor, "execute_async", None)
+try:
+    _parameters = list(inspect.signature(_original).parameters.values())
+    _compatible = (inspect.iscoroutinefunction(_original)
+                   and [p.name for p in _parameters[:4]] == ["self", "prompt", "prompt_id", "extra_data"]
+                   and hasattr(mm, "EXTRA_RESERVED_VRAM"))
+except (TypeError, ValueError):
+    _compatible = False
 
+if not _compatible:
+    logging.warning("[XZG] 当前 ComfyUI 执行器或显存接口不兼容，已跳过显存管理")
+    _state.update(stage="error", message="当前 ComfyUI 接口不兼容，显存管理未启用")
+elif not getattr(_original, "_xzg_vram_hook", False):
     @functools.wraps(_original)
     async def execute_with_vram(self, prompt, prompt_id, *args, **kwargs):
+        # ComfyUI may start a second run while the first awaits async work.
+        # reset() requires an empty runs list and model unloading is global.
+        if getattr(self, "runs", None):
+            return await _original(self, prompt, prompt_id, *args, **kwargs)
         extra_data = args[0] if args else kwargs.get("extra_data", {})
         try:
             workflow = (extra_data or {}).get("extra_pnginfo", {}).get("workflow", {})
@@ -122,9 +142,9 @@ if not getattr(execution.PromptExecutor.execute_async, "_xzg_vram_hook", False):
         if _changed_reserved:
             mm.EXTRA_RESERVED_VRAM = _default_reserved
             setter = getattr(mm, "set_extra_reserved_vram", None)
-            if setter:
-                setter(_default_reserved / 1024**3)
             try:
+                if setter:
+                    setter(_default_reserved / 1024**3)
                 import comfy.memory_management as memory
                 if getattr(memory, "aimdo_enabled", False):
                     import comfy_aimdo.control as control
@@ -150,7 +170,7 @@ if not getattr(execution.PromptExecutor.execute_async, "_xzg_vram_hook", False):
         try:
             return await _original(self, prompt, prompt_id, *args, **kwargs)
         finally:
-            if clean_after:
+            if clean_after and not getattr(self, "runs", None):
                 try:
                     resources = "模型、显存和节点缓存" if clean_ram_after else "显存和模型"
                     report("cleaning_after", f"运行后正在清理{resources}…", prompt_id=prompt_id)

@@ -188,15 +188,16 @@ class XiaozhuguangImageMaskPreview:
     def INPUT_TYPES(cls):
         return {
             "required": {
+                # 填充模式放第一行：先选模式，再填该模式的参数（顺序即界面行序）
+                "fill_mode": (["纯色", "马赛克", "彩色马赛克", "多色边框"], {"default": "纯色", "tooltip": "遮罩区域的填充内容：纯色=mask_color；马赛克=遮罩区域图像像素化；彩色马赛克=固定彩色块（每块颜色由块位置决定，跨帧稳定不闪烁）；多色边框=沿遮罩边缘画边框，普通单色遮罩用 mask_color，接「颜色遮罩批次」时按每个颜色槽各画一条边框、颜色取 border_colors，可接跟踪节点的「颜色槽」自动对齐轨道颜色。均按 mask_opacity 渐变混合"}),
                 "mask_opacity": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
                 "mask_color": ("STRING", {"default": "255, 255, 255", "tooltip": "RGB (255,255,255) 或 RGBA (255,255,255,128) 或 Hex (#RRGGBB / #RRGGBBAA)"}),
                 "invert_mask": ("BOOLEAN", {"default": False, "label_on": "反转", "label_off": "不反转"}),
-                # 追加在末尾：旧工作流的 widgets_values 按序对齐不受影响
-                "fill_mode": (["纯色", "马赛克", "彩色马赛克", "边框", "多色边框"], {"default": "纯色", "tooltip": "遮罩区域的填充内容：纯色=mask_color；马赛克=遮罩区域图像像素化；彩色马赛克=固定彩色块（每块颜色由块位置决定，跨帧稳定不闪烁）；边框=只沿遮罩边缘画一条边框，遮罩内部保持原图；多色边框=按「颜色遮罩批次」的每个颜色槽各画一条边框，颜色取 border_colors，可接跟踪节点的「颜色槽」自动对齐轨道颜色。均按 mask_opacity 渐变混合"}),
+                "border_width": ("INT", {"default": 4, "min": 1, "max": 128, "step": 1, "tooltip": "边框宽度（像素，约等于边框线宽）。仅填充模式=多色边框时生效"}),
+                "border_colors": ("STRING", {"default": DEFAULT_BORDER_COLORS, "tooltip": "多色边框/多色填充的调色板，分号分隔，按颜色槽顺序取色，不足自动循环。每项写法同 mask_color，如 #e6534a;#43b860;#dfb92b"}),
+                "border_fill": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "多色边框的内部填充强度：0=只有描边（原样保留遮罩内部），1=整块按该槽颜色实心填充，中间值为半透明填充。填充与描边同色，均受 mask_opacity 影响"}),
+                # 马赛克块大小放最后一行：只在马赛克/彩色马赛克下可用
                 "mosaic_block": ("INT", {"default": 16, "min": 2, "max": 512, "step": 1, "tooltip": "马赛克块大小（像素）。仅填充模式=马赛克/彩色马赛克时生效"}),
-                # 追加在末尾：旧工作流的 widgets_values 按序对齐不受影响
-                "border_width": ("INT", {"default": 4, "min": 1, "max": 128, "step": 1, "tooltip": "边框宽度（像素，约等于边框线宽）。仅填充模式=边框/多色边框时生效"}),
-                "border_colors": ("STRING", {"default": DEFAULT_BORDER_COLORS, "tooltip": "多色边框的调色板，分号分隔，按颜色槽顺序取色，不足自动循环。每项写法同 mask_color，如 #e6534a;#43b860;#dfb92b"}),
             },
             "optional": {
                 "image": ("IMAGE",),
@@ -215,55 +216,135 @@ class XiaozhuguangImageMaskPreview:
     DESCRIPTION = """始终内置穿透模式：直接返回合成结果，不保存预览。
     仅图像：原样透传；仅遮罩：灰度 RGB 输出；两者都有：按 fill_mode 把遮罩区域
     合成到图像上——纯色=mask_color 纯色叠加；马赛克=遮罩区域图像像素化；彩色马赛克=
-    固定彩色块（每块颜色由块位置决定，跨帧稳定不闪烁）；边框=只沿遮罩边缘画一条
-    border_width 像素宽的边框，遮罩内部保持原样；多色边框=对「颜色遮罩批次」
-    （颜色槽 x 帧 x 高 x 宽）逐槽取边缘带、按 border_colors 各自上色，接上跟踪节点的
-    「颜色槽」即可让颜色严格对上轨道颜色。块大小由 mosaic_block 控制。
+    固定彩色块（每块颜色由块位置决定，跨帧稳定不闪烁）；多色边框=沿遮罩边缘画
+    border_width 像素宽的边框，遮罩内部默认保持原样；普通单色遮罩用 mask_color 上色，
+    接「颜色遮罩批次」（颜色槽 x 帧 x 高 x 宽）时逐槽取边缘带、按 border_colors
+    各自上色，再接上跟踪节点的「颜色槽」即可让颜色严格对上轨道颜色。
+    border_fill 控制遮罩内部的同色填充强度：0=只描边，1=整块实心填充，中间值为半透明。
+    块大小由 mosaic_block 控制。
     invert_mask 开启时反转遮罩后再生效，mask_opacity 控制混合强度（渐变遮罩同样支持）。
     马赛克/彩色马赛克模式下 mask_color 的 alpha 不参与。"""
 
-    # ---- 多色边框：逐颜色槽取边缘带上色 ----
+    # ---- 多色边框 / 多色填充：逐颜色槽取边缘带与内部区域上色 ----
     def _multi_color_border(self, image, mask, mask_opacity, invert_mask,
-                            border_width, border_colors, color_slots):
+                            border_width, border_colors, color_slots,
+                            mask_color=None, plain_mask=False, border_fill=0.0):
         palette = _parse_color_list(border_colors)
+        if plain_mask and not color_slots:
+            # 普通单色遮罩（没有颜色槽概念）沿用 mask_color，保持原来「边框」模式的观感
+            palette = [_color_to_rgba(mask_color or "255, 255, 255")] + palette
         slots = _resolve_color_slots(color_slots)
         m = mask
         if m.ndim == 2:
             m = m.unsqueeze(0).unsqueeze(0)      # (H,W) -> (1,1,H,W)
         elif m.ndim == 3:
             m = m.unsqueeze(0)                   # 普通单色遮罩 -> 当作 1 个颜色槽
+
+        n_slots = int(m.shape[0])
+        src_frames = int(m.shape[1])
         if image is None:
-            frames = int(m.shape[1])
-            h, w = int(m.shape[-2]), int(m.shape[-1])
-            composite = torch.zeros((frames, h, w, 3), dtype=torch.float32, device=m.device)
+            batch = src_frames
+            out_h, out_w = int(m.shape[-2]), int(m.shape[-1])
+            dtype, device = torch.float32, m.device
         else:
-            composite = image
-        out_h, out_w = int(composite.shape[1]), int(composite.shape[2])
-        batch = int(composite.shape[0])
-        for slot in range(int(m.shape[0])):
+            batch, out_h, out_w = int(image.shape[0]), int(image.shape[1]), int(image.shape[2])
+            dtype, device = image.dtype, image.device
+
+        # 每个颜色槽的颜色张量 (1,1,1,3)，只算一次
+        slot_colors = []
+        for slot in range(n_slots):
             # 颜色槽 -> 调色板下标：接了「颜色槽」就按真实轨道号取色，否则按槽位顺序轮色
             color_index = slots[slot] - 1 if slot < len(slots) else slot
             r, g, b, a = palette[color_index % len(palette)]
-            alpha = m[slot].float()
-            if alpha.shape[-2:] != (out_h, out_w):
-                alpha = F.interpolate(alpha.unsqueeze(1), size=(out_h, out_w),
-                                      mode="bilinear", align_corners=False).squeeze(1)
-            if invert_mask:
-                alpha = 1.0 - alpha
-            alpha = alpha.clamp(0.0, 1.0) * mask_opacity * (a / 255.0)
-            try:
-                alpha = repeat_to_batch_size(alpha, batch)
-            except Exception:
-                raise ValueError(f"遮罩帧数({int(alpha.shape[0])})与图像帧数({batch})不匹配，无法逐帧合成多色边框")
-            edge = _mask_edge(alpha.unsqueeze(1), border_width).squeeze(1).to(composite.dtype)
-            fill = torch.tensor([r / 255.0, g / 255.0, b / 255.0],
-                                dtype=composite.dtype, device=composite.device).view(1, 1, 1, 3)
-            weight = edge.unsqueeze(-1)
-            composite = composite * (1.0 - weight) + fill * weight
-        return composite
+            slot_colors.append((
+                torch.tensor([r / 255.0, g / 255.0, b / 255.0],
+                             dtype=dtype, device=device).view(1, 1, 1, 3),
+                a / 255.0,
+            ))
 
-    def execute(self, mask_opacity, mask_color, invert_mask, fill_mode="纯色", mosaic_block=16, border_width=4,
-                border_colors=DEFAULT_BORDER_COLORS, color_slots="", image=None, mask=None):
+        # 分块逐帧合成：临时张量只占一个块，避免整段 4K/1080p 视频一次性铺开导致显存爆掉变慢
+        px_per_frame = max(1, out_h * out_w)
+        chunk = int((96 * 2 ** 20) // (px_per_frame * 4))
+        chunk = max(1, min(batch, chunk))
+        eps = 1e-6
+        if image is None:
+            out = torch.zeros((batch, out_h, out_w, 3), dtype=dtype, device=device)
+        else:
+            out = torch.empty_like(image)        # 输出只分配一次，逐块原地写入，避免整段 cat 再翻一倍
+        for s0 in range(0, batch, chunk):
+            s1 = min(batch, s0 + chunk)
+            n = s1 - s0
+            chunk_out = out[s0:s1]
+            if image is not None:
+                chunk_out.copy_(image[s0:s1])    # 基础画面，下面原地混合
+
+            for slot in range(n_slots):
+                src = m[slot]
+                fcount = int(src.shape[0])
+                if fcount == 1:
+                    src_frames = src[0]                  # (Hs,Ws) 单帧遮罩，广播到整块
+                elif fcount == batch:
+                    src_frames = src[s0:s1]              # (n,Hs,Ws)
+                else:
+                    raise ValueError(
+                        f"遮罩帧数({fcount})与图像帧数({batch})不匹配，无法逐帧合成多色边框")
+                sy, sx = int(src_frames.shape[-2]), int(src_frames.shape[-1])
+                # 先在遮罩自身分辨率上找窗口：空槽直接跳过，绝不为空白帧做浮点运算
+                if src_frames.ndim == 2:
+                    row_hit = src_frames.amax(dim=1) > eps
+                    col_hit = src_frames.amax(dim=0) > eps
+                else:
+                    row_hit = src_frames.amax(dim=(0, 2)) > eps
+                    col_hit = src_frames.amax(dim=(0, 1)) > eps
+                rows = torch.nonzero(row_hit)
+                cols = torch.nonzero(col_hit)
+                if rows.numel() == 0 or cols.numel() == 0:
+                    continue
+                pad = max(1, border_width // 2) + 2
+                if invert_mask:
+                    # 反转后生效区域是遮罩外部，窗口就是整帧
+                    sy0, sy1, sx0, sx1 = 0, sy, 0, sx
+                else:
+                    sy0 = max(0, int(rows[0, 0]) - pad)
+                    sy1 = min(sy, int(rows[-1, 0]) + 1 + pad)
+                    sx0 = max(0, int(cols[0, 0]) - pad)
+                    sx1 = min(sx, int(cols[-1, 0]) + 1 + pad)
+                # 源窗口 -> 输出坐标窗口，两侧尺寸不一致时只缩放这一小块
+                ty0 = int(round(sy0 * out_h / sy))
+                ty1 = max(ty0 + 1, int(round(sy1 * out_h / sy)))
+                tx0 = int(round(sx0 * out_w / sx))
+                tx1 = max(tx0 + 1, int(round(sx1 * out_w / sx)))
+                ty1, tx1 = min(out_h, ty1), min(out_w, tx1)
+                if src_frames.ndim == 2:
+                    crop = src_frames[sy0:sy1, sx0:sx1].unsqueeze(0).expand(n, -1, -1)
+                else:
+                    crop = src_frames[:, sy0:sy1, sx0:sx1]
+                alpha = crop.float()
+                if (int(alpha.shape[-2]), int(alpha.shape[-1])) != (ty1 - ty0, tx1 - tx0):
+                    alpha = F.interpolate(alpha.unsqueeze(1), size=(ty1 - ty0, tx1 - tx0),
+                                          mode="bilinear", align_corners=False).squeeze(1)
+                if invert_mask:
+                    alpha = 1.0 - alpha
+                color_vec, color_a = slot_colors[slot]
+                alpha = alpha.clamp(0.0, 1.0) * (mask_opacity * color_a)
+                edge = _mask_edge(alpha.unsqueeze(1), border_width).squeeze(1).to(dtype)
+                # border_fill>0：遮罩内部也按同一个槽颜色填充（0=纯描边，1=实心），取两者较大值避免叠加溢出
+                if border_fill > 0:
+                    weight = torch.maximum(edge, alpha.to(dtype) * float(border_fill))
+                else:
+                    weight = edge
+                # 只在这条轨道的窗口内混合，画面其余区域直接沿用原图
+                chunk_out[:, ty0:ty1, tx0:tx1, :].lerp_(color_vec, weight.unsqueeze(-1))
+
+        return out
+
+    # 形参顺序与 INPUT_TYPES 一致，便于阅读（实际按关键字传参）
+    def execute(self, fill_mode="纯色", mask_opacity=1.0, mask_color="255, 255, 255", invert_mask=False,
+                border_width=4, border_colors=DEFAULT_BORDER_COLORS, border_fill=0.0, mosaic_block=16,
+                color_slots="", image=None, mask=None):
+        if fill_mode == "边框":
+            # 兼容旧工作流里保存的「边框」：已并入「多色边框」，普通遮罩仍按 mask_color 上色
+            fill_mode = "多色边框"
         if mask is not None and mask.ndim > 4:
             # 兜底：异常的更高维遮罩先折成 (颜色槽, 帧, 高, 宽)
             mask = mask.reshape((-1,) + tuple(mask.shape[-2:]))
@@ -272,17 +353,20 @@ class XiaozhuguangImageMaskPreview:
                 raise ValueError("「多色边框」需要把跟踪节点的「颜色遮罩批次」接到 mask 输入；"
                                  "现在 mask 是空的，等于只接了图像，输出会和原图一样。")
             return (self._multi_color_border(image, mask, mask_opacity, invert_mask,
-                                             border_width, border_colors, color_slots),)
+                                             border_width, border_colors, color_slots,
+                                             mask_color=mask_color,
+                                             plain_mask=mask.ndim <= 3,
+                                             border_fill=border_fill),)
         if mask is not None and mask.ndim == 4:
-            # 4D 颜色批次接到了单色模式（纯色/边框/马赛克）：按所有颜色槽的并集处理，
+            # 4D 颜色批次接到了单色模式（纯色/马赛克）：按所有颜色槽的并集处理，
             # 否则 4D 张量会被当成 (B,H,W) 去插值，直接报维度错
             mask = mask.amax(dim=0)
+        if mask is not None and not mask.is_floating_point():
+            # 跟踪节点的遮罩批次用 uint8 省内存，单色模式要按 0-1 浮点运算
+            mask = mask.float()
         if mask is not None and image is None:
             # 仅遮罩：转灰度 RGB 输出（马赛克模式无图像可像素化，保持灰度输出）
             base = mask.reshape((-1, 1, mask.shape[-2], mask.shape[-1]))
-            if fill_mode == "边框":
-                # 无图像时：把边缘带本身画成白边（黑底），方便单独查看轮廓
-                base = _mask_edge(base, border_width)
             composite = base.movedim(1, -1).expand(-1, -1, -1, 3)
         elif image is not None:
             # 仅图像 或 图像+遮罩
@@ -299,19 +383,14 @@ class XiaozhuguangImageMaskPreview:
                     # 固定彩色马赛克：块颜色由块坐标决定，与图像内容无关
                     fill = _colored_mosaic_image(image, mosaic_block).to(image.dtype)
                 else:
-                    # 纯色 / 边框：极小张量分配，颜色只有一个 (1,1,1,3)
+                    # 纯色：极小张量分配，颜色只有一个 (1,1,1,3)
                     fill = torch.tensor(
                         [r / 255.0, g / 255.0, b / 255.0],
                         dtype=image.dtype,
                         device=image.device,
                     ).view(1, 1, 1, 3)
-                if fill_mode == "边框":
-                    # 只用边缘带做混合权重，遮罩内部权重为 0（保持原图）
-                    edge = _mask_edge(alpha.permute(0, 3, 1, 2), border_width).permute(0, 2, 3, 1).to(image.dtype)
-                    composite = image * (1.0 - edge) + fill * edge
-                else:
-                    # 单次 fma 式 alpha 混合，等价 composite 结果
-                    composite = image * (1.0 - alpha) + fill * alpha
+                # 单次 fma 式 alpha 混合，等价 composite 结果
+                composite = image * (1.0 - alpha) + fill * alpha
         else:
             # 两者都空：明确报错提示
             raise ValueError("[小珠光] 图像-蒙版预览缺少输入：image 与 mask 至少连接一个")

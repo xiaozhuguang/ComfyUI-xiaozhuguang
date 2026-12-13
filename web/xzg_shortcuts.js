@@ -1,3 +1,4 @@
+import { queueScoped, executionId } from "./lib/xzg_scoped_queue.mjs";
 import { api } from "../../scripts/api.js";
 import { app } from "../../scripts/app.js";
 
@@ -33,81 +34,61 @@ function getCanvasMouse() {
 let _lastMouseX = 0, _lastMouseY = 0;
 document.addEventListener("mousemove", (e) => { _lastMouseX = e.clientX; _lastMouseY = e.clientY; }, true);
 
-/** 执行指定节点列表及其上游依赖（hook 方式，保证种子随机化等 app.queuePrompt 内部逻辑正常执行） */
+/** 只提交选中节点及其依赖，保留官方排队回调。 */
 async function executeNodes(nodes) {
-    if (!nodes || !nodes.length) return false;
-    const nodeIds = new Set(nodes.filter(n => n.mode !== 4).map(n => String(n.id)));
-    if (!nodeIds.size) return false;
-
-    const origApiQueuePrompt = api.queuePrompt;
-    let hookInstalled = false;
-
-    const hook = async function (index, prompt, ...args) {
-        if (prompt.output) {
-            const oldOutput = prompt.output;
-            const newOutput = {};
-            const visited = new Set();
-
-            function collectValue(val) {
-                if (!Array.isArray(val)) return;
-                // 尝试作为连接 [sourceNodeId, slotIndex] 处理
-                if (val.length >= 1) {
-                    const sourceId = String(val[0]);
-                    if (oldOutput[sourceId]) {
-                        addNode(sourceId);
-                        return;
-                    }
-                }
-                // 嵌套数组（如图像列表），递归每个元素
-                for (const item of val) collectValue(item);
-            }
-
-            function addNode(nodeId) {
-                const id = String(nodeId);
-                if (visited.has(id)) return;
-                const def = oldOutput[id];
-                if (!def) return;
-                visited.add(id);
-                newOutput[id] = def;
-                const inputs = def.inputs || {};
-                for (const key of Object.keys(inputs)) {
-                    collectValue(inputs[key]);
-                }
-            }
-
-            for (const id of nodeIds) addNode(id);
-            for (const id of nodeIds) {
-                if (newOutput[id]?.class_type === "VideoWatermarkDetector") {
-                    newOutput[id] = { ...newOutput[id], class_type: "XZGManualTrackingLoadPreview" };
-                } else if (newOutput[id]?.class_type === "XiaozhuguangPointsEditor") {
-                    newOutput[id] = { ...newOutput[id], class_type: "XZGPointsEditorLoadPreview" };
-                }
-            }
-            prompt.xzgExecuteToNode = [...nodeIds].join(",");
-            prompt.output = newOutput;
-        }
-        api.queuePrompt = origApiQueuePrompt;
-        return origApiQueuePrompt.call(api, index, prompt, ...args);
-    };
-
     try {
-        api.queuePrompt = hook;
-        hookInstalled = true;
-        await app.queuePrompt(0);
-        return true;
-    } catch (e) {
-        console.error("[小珠光快捷键] 执行节点失败:", e);
-        return false;
-    } finally {
-        if (hookInstalled) {
-            api.queuePrompt = origApiQueuePrompt;
+        const selected = new Map();
+        for (const node of nodes || []) {
+            if (node.mode === 4 || node.mode === 2 || node.isVirtualNode) continue;
+            selected.set(executionId(app, node), node);
         }
+        if (!selected.size) return false;
+        await queueScoped(app, api, prompt => {
+            const source = prompt.output;
+            const output = {};
+            const targets = [];
+            function collect(value) {
+                if (!Array.isArray(value)) return;
+                if (value.length === 2 && typeof value[0] === "string" && Number.isInteger(value[1])) {
+                    add(value[0]);
+                } else value.forEach(collect);
+            }
+            function add(id) {
+                if (!source[id] || output[id]) return;
+                output[id] = source[id];
+                Object.values(source[id].inputs || {}).forEach(collect);
+            }
+            for (const [id, node] of selected) {
+                if (!source[id]) continue;
+                add(id);
+                const type = source[id].class_type;
+                const preview = type === "VideoWatermarkDetector" ? "XZGManualTrackingLoadPreview"
+                    : type === "XiaozhuguangPointsEditor" ? "XZGPointsEditorLoadPreview" : null;
+                if (preview) output[id] = { ...source[id], class_type: preview };
+                if (preview || node.constructor?.nodeData?.output_node) {
+                    targets.push(id);
+                } else if (node.outputs?.length) {
+                    const sink = "__xzg_selected_" + id;
+                    output[sink] = { class_type: "XZGExecuteSelected", inputs: { value: [id, 0] } };
+                    targets.push(sink);
+                }
+            }
+            if (!targets.length) throw new Error("所选节点没有可执行的输出");
+            prompt.output = output;
+            prompt.xzgExecuteToNode = [...selected.keys()].join(",");
+            return targets;
+        });
+        return true;
+    } catch (error) {
+        console.error("[小珠光快捷键] 执行节点失败:", error);
+        app.extensionManager?.toast?.add?.({severity: "error", summary: "局部执行失败", detail: error.message, life: 5000});
+        return false;
     }
 }
 
 /** 获取鼠标所在的 ComfyUI 原生编组（LGraphGroup） */
 function getNativeGroupAtMouse() {
-    const groups = app?.graph?._groups;
+    const groups = (app.canvas?.graph ?? app.graph)?._groups;
     if (!groups?.length) return null;
     const { x, y } = getCanvasMouse();
     // 从后往前遍历（后绘制的在上层）
@@ -126,7 +107,7 @@ function getNativeGroupAtMouse() {
 
 /** 获取原生编组内的节点（节点中心点在编组范围内） */
 function getNativeGroupNodes(group) {
-    const nodes = app?.graph?._nodes;
+    const nodes = (app.canvas?.graph ?? app.graph)?._nodes;
     if (!nodes?.length || !group) return [];
     const gx = group.pos?.[0] ?? group.x ?? 0;
     const gy = group.pos?.[1] ?? group.y ?? 0;
@@ -170,7 +151,7 @@ const ACTION_HANDLERS = {
     /** 只执行选中的节点及其上游依赖（未选中任何节点时不执行任何动作） */
     queue_selected: async () => {
         try {
-            const graph = app.graph;
+            const graph = app.canvas?.graph ?? app.graph;
             if (!graph?._nodes) return;
             const selected = graph._nodes.filter(n => n.selected && n.mode !== 4);
             if (selected.length === 0) {
@@ -252,7 +233,7 @@ const ACTION_HANDLERS = {
 
     /** 切换选中小珠光图片加载器的遮罩编辑模式 */
     toggle_image_loader_mask: () => {
-        const nodes = app?.graph?._nodes;
+        const nodes = (app.canvas?.graph ?? app.graph)?._nodes;
         if (!nodes?.length) return;
         const selected = nodes.filter(n => n.selected && n.type === "XiaozhuguangImageLoader");
         for (const node of selected) {
@@ -416,9 +397,6 @@ function onKeyDown(e) {
 
 /** 创建设置对话框（打开时总是从后端重新拉取真实配置，避免使用启动时缓存的空/旧列表） */
 async function openSettingsDialog() {
-    const existing = document.getElementById("xzg-shortcuts-dialog");
-    if (existing) { existing.remove(); }
-
     // 打开对话框前强制刷新一次后端配置，拿到权威数据再构建编辑列表。
     // 若后端拉取失败则回退到内存缓存；无论何种情况都不允许在"没读到真实配置"时清空后端文件。
     const fresh = await loadShortcuts();
@@ -433,9 +411,11 @@ async function openSettingsDialog() {
         return s ? { ...s } : { action, key: "", ctrl: false, shift: false, alt: false, meta: false, label: "" };
     });
 
-    const overlay = document.createElement("div");
+    // 等待加载后再检查，避免连续点击产生多个弹窗。
+    if (document.getElementById("xzg-shortcuts-dialog")) return;
+    const overlay = document.createElement("dialog");
     overlay.id = "xzg-shortcuts-dialog";
-    overlay.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.5);z-index:99999;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;";
+    overlay.style.cssText = "position:fixed;inset:0;margin:0;border:0;padding:0;width:100%;height:100%;max-width:none;max-height:none;background:rgba(0,0,0,0.5);z-index:99999;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;";
     // 设置面板可能有全局表单监听；阻止提交事件传出弹窗。
     overlay.addEventListener("submit", (e) => { e.preventDefault(); e.stopPropagation(); }, true);
     for (const eventName of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick"]) {
@@ -448,7 +428,18 @@ async function openSettingsDialog() {
 
     // 正在捕获快捷键的动作索引（-1 表示未在捕获）
     let capturingIdx = -1;
-    let captureOriginal = null;
+    function closeDialog() {
+        window.removeEventListener("keydown", onCaptureKey, true);
+        overlay.close();
+        overlay.remove();
+    }
+    overlay.addEventListener("cancel", (e) => {
+        e.preventDefault();
+        closeDialog();
+    });
+    overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) closeDialog();
+    });
 
     function render() {
         const rowsHtml = editing.map((s, i) => {
@@ -480,9 +471,8 @@ async function openSettingsDialog() {
         dialog.querySelectorAll("button").forEach(button => { button.type = "button"; });
 
         // 事件绑定
-        dialog.querySelector("#xzg-sc-close").onclick = (e) => { e.preventDefault(); e.stopPropagation(); cleanupCapture(); overlay.remove(); };
-        dialog.querySelector("#xzg-sc-cancel").onclick = (e) => { e.preventDefault(); e.stopPropagation(); cleanupCapture(); overlay.remove(); };
-        overlay.addEventListener("click", (e) => { if (e.target === overlay) { e.preventDefault(); e.stopPropagation(); cleanupCapture(); overlay.remove(); } });
+        dialog.querySelector("#xzg-sc-close").onclick = closeDialog;
+        dialog.querySelector("#xzg-sc-cancel").onclick = closeDialog;
 
         dialog.querySelector("#xzg-sc-recommend").onclick = async (e) => {
             e.preventDefault();
@@ -500,7 +490,6 @@ async function openSettingsDialog() {
                 const recommended = new Map(data.shortcuts.map(s => [s.action, s]));
                 editing = editing.map(s => recommended.has(s.action) ? { ...recommended.get(s.action) } : s);
                 capturingIdx = -1;
-                captureOriginal = null;
                 render();
                 const hint = dialog.querySelector("#xzg-sc-hint");
                 hint.textContent = "已填入推荐键位，会替换当前绑定。请检查与现有功能是否冲突，点击保存后生效。";
@@ -527,82 +516,68 @@ async function openSettingsDialog() {
             }
             try {
                 await saveShortcuts(toSave);
-                cleanupCapture();
-                overlay.remove();
+                closeDialog();
             } catch (e) {
                 alert("保存失败: " + e.message);
             }
         };
 
-        // 点击"设置"或快捷键文本 → 进入该动作的捕获模式
-        dialog.querySelectorAll("[data-act=set], [data-act=key]").forEach(el => {
-            el.onclick = () => {
-                capturingIdx = parseInt(el.dataset.idx);
-                const current = editing[capturingIdx];
-                captureOriginal = current ? { ...current } : null;
-                render();
-            };
-        });
-
-        // 清除该动作的快捷键
-        dialog.querySelectorAll("[data-act=del]").forEach(btn => {
-            btn.onclick = () => {
-                const it = editing[parseInt(btn.dataset.idx)];
-                it.key = ""; it.label = "";
-                it.ctrl = false; it.shift = false; it.alt = false; it.meta = false;
-                render();
-            };
-        });
     }
 
-    // 捕获快捷键（dialog 常驻监听，仅捕获模式下生效）
+    function showHint(message, color) {
+        const hint = dialog.querySelector("#xzg-sc-hint");
+        hint.textContent = message;
+        hint.style.color = color;
+    }
+
+    // 委托给固定容器，重绘列表后仍可操作。
+    dialog.addEventListener("click", (e) => {
+        const el = e.target.closest("[data-act][data-idx]");
+        if (!el) return;
+        const index = Number(el.dataset.idx);
+        const item = editing[index];
+        if (el.dataset.act === "del") {
+            capturingIdx = -1;
+            Object.assign(item, { key: "", label: "", ctrl: false, shift: false, alt: false, meta: false });
+            render();
+            return;
+        }
+        capturingIdx = index;
+        render();
+        dialog.querySelector('[data-act="set"][data-idx="' + index + '"]').focus({ preventScroll: true });
+        showHint("请按下新快捷键，按 Esc 取消本次设置。", "#dcc85b");
+    });
+
     function onCaptureKey(e) {
         if (capturingIdx < 0) return;
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         if (e.key === "Escape") {
-            // Escape 只用于取消本次捕获，保留进入捕获前的按键绑定。
-            if (captureOriginal) editing[capturingIdx] = captureOriginal;
             capturingIdx = -1;
-            captureOriginal = null;
-            const hint = dialog.querySelector("#xzg-sc-hint");
-            if (hint) {
-                hint.textContent = "已取消设置";
-                hint.style.color = "#888";
-            }
             render();
+            showHint("已取消设置", "#aaa");
             return;
         }
         const sc = eventToShortcut(e);
         if (!sc) return;
-        // 检查该组合键是否已被其它动作占用
-        const dup = editing.findIndex((s, i) => i !== capturingIdx && s.key && matchShortcut(
-            { key: sc.key, ctrlKey: sc.ctrl, shiftKey: sc.shift, altKey: sc.alt, metaKey: sc.meta }, s));
-        if (dup >= 0) {
-            const hint = dialog.querySelector("#xzg-sc-hint");
-            hint.textContent = "该快捷键已被「" + (ACTION_LABELS[editing[dup].action] || editing[dup].action) + "」占用";
-            hint.style.color = "#e74c3c";
+        const dup = editing.find((s, i) => i !== capturingIdx && matchShortcut(e, s));
+        if (dup) {
+            showHint("该快捷键已被「" + (ACTION_LABELS[dup.action] || dup.action) + "」占用", "#e74c3c");
             return;
         }
-        const it = editing[capturingIdx];
-        it.key = sc.key; it.ctrl = sc.ctrl; it.shift = sc.shift; it.alt = sc.alt; it.meta = sc.meta;
-        it.label = shortcutToText(sc);
+        const item = editing[capturingIdx];
+        Object.assign(item, sc, { label: shortcutToText(sc) });
         capturingIdx = -1;
-        captureOriginal = null;
-        const hint = dialog.querySelector("#xzg-sc-hint");
-        hint.textContent = "已绑定为 " + it.label;
-        hint.style.color = "#27ae60";
         render();
+        showHint("已绑定为 " + item.label + "，点击保存后生效。", "#27ae60");
     }
-    // 捕获监听挂在 window（capture）上：与焦点无关，按键必然经过 window 从而被捕获；
-    // 全局 onKeyDown 检测到对话框存在时已放行，不会抢先处理。
-    const cleanupCapture = () => window.removeEventListener("keydown", onCaptureKey, true);
-    window.addEventListener("keydown", onCaptureKey, true);
 
     render();
     overlay.appendChild(dialog);
-    // 直接挂到 body，避免被 ComfyUI 设置面板容器的销毁/关闭事件接管。
+    // 进入浏览器顶层，避免外层模态设置面板使弹窗无法交互。
     document.body.appendChild(overlay);
+    overlay.showModal();
+    window.addEventListener("keydown", onCaptureKey, true);
 }
 
 /** 在设置面板的 xiaozhuguang 区域注入"自定义快捷键"按钮 */

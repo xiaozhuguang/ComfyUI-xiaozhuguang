@@ -64,6 +64,8 @@ class XiaozhuguangDuplicateFirstFrame:
                 fps=None, audio=None, fill_position="前补帧"):
         if image is None and mask is None:
             raise ValueError("[小珠光] 帧优化缺少输入：image 与 mask 至少连接一个")
+        if mask is not None and not mask.is_floating_point():
+            mask = mask.float()      # 上游遮罩可能用 uint8 省内存
 
         # 空批次：有任一连接输入为空帧即按空处理（已连接的输出返回 1 帧空张量）
         if (image is not None and image.shape[0] == 0) or (mask is not None and mask.shape[0] == 0):

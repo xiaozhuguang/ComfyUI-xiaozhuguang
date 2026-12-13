@@ -1,3 +1,4 @@
+import { queueScoped, isPartialRun } from "./lib/xzg_scoped_queue.mjs";
 ﻿import { app } from "../../scripts/app.js";
 
 import { api } from "../../scripts/api.js";
@@ -692,18 +693,7 @@ function bufNodeFiles(bl, nid) {
 
 
 
-/** 轮询 /history/{prompt_id}，等待 prompt 真正执行完成（可选的精确等待路径）。
-
-
- * /history 只在 prompt 结束（成功或出错）后才有记录，绝对可靠。
-
-
- * 仅当 api.queuePrompt 能返回 prompt_id（新版 ComfyUI）时使用；
-
-
- * 老版本不返回 prompt_id，回退到 waitExecutionDone 事件等待 + waitQueueIdle 兜底。 */
-
-
+/** 轮询 /history/{prompt_id}，等待指定任务执行完成。 */
 async function waitForPromptDone(promptId, timeoutMs = 3600000) {
 
 
@@ -809,197 +799,20 @@ async function waitForPromptDone(promptId, timeoutMs = 3600000) {
 
 
 
-/** 等待当前 prompt 执行完成（executing 置空 / execution_error）。
-
-
- * 与合成前（原批处理节点）使用的原始实现保持一致；idBox.id 为空（老版本 api.queuePrompt
-
-
- * 不返回 prompt_id）时 isCurrent 走宽松匹配。可能的提前 resolve 由 waitQueueIdle
-
-
- * （超时足够长）兜底，等到队列真正空闲后再做缓冲判定。 */
-
-
-function waitExecutionDone(idBox) {
-
-
-    return new Promise((resolve, reject) => {
-
-
-        let settled = false;
-
-
-        const cleanup = () => {
-
-
-            api.removeEventListener("executing", onExecuting);
-
-
-            api.removeEventListener("execution_error", onError);
-
-
-            api.removeEventListener("execution_success", onExecuting);
-
-
-        };
-
-
-        const finish = (fn, arg) => {
-
-
-            if (settled) return;
-
-
-            settled = true;
-
-
-            cleanup();
-
-
-            fn(arg);
-
-
-        };
-
-
-        const isCurrent = (pid) => !idBox.id || !pid || String(pid) === String(idBox.id);
-
-
-        function onExecuting(e) {
-
-
-            const d = e.detail || {};
-
-
-            if (d.node_id != null || d.node != null) return; // 还在跑
-
-
-            if (!isCurrent(d.prompt_id)) return;
-
-
-            finish(resolve);
-
-
-        }
-
-
-        function onError(e) {
-
-
-            const d = e.detail || {};
-
-
-            if (!isCurrent(d.prompt_id)) return;
-
-
-            finish(reject, new Error(d.exception_message || "工作流执行出错"));
-
-
-        }
-
-
-        api.addEventListener("executing", onExecuting);
-
-
-        api.addEventListener("execution_error", onError);
-
-
-        api.addEventListener("execution_success", onExecuting);
-
-
-    });
-
-
-}
-
-
-
-
-
-/** 执行一轮：hook queuePrompt 过滤 output 分支 → 队列 → 等完成 → 收集输出 */
-
-
+/** 只等待本轮提交返回的任务编号。 */
 async function runOnce(downIds, idBox, collected, promptPatch = null, session = null) {
     if (session) session.currentPrompt = idBox;
     saveBatchCheckpoint(session, {submitting: true, promptId: null, queuedAt: Date.now()});
 
 
-    const done = waitExecutionDone(idBox);
-    // 有 prompt_id 时走 history 等待，仍需消费事件分支的拒绝，避免未处理异常。
-    done.catch(() => {});
-    let submitted = false;
-
-
-    const orig = api.queuePrompt;
-
-
-    try {
-
-
-        api.queuePrompt = async function (index, prompt, ...rest) {
-
-
-            filterPromptOutput(prompt, downIds);
-
-            // 本轮提交的就地改写（如最终合并时摘掉合并节点的上游依赖），失败不影响排队
-            if (promptPatch) {
-                promptPatch(prompt);
-            }
-
-
-            const r = await orig.call(api, index, prompt, ...rest);
-            submitted = true;
-
-
-            if (r?.prompt_id) idBox.id = r.prompt_id;
-            saveBatchCheckpoint(session, {promptId: idBox.id, submitting: !idBox.id});
-            // 用户可能在提交请求返回前点击中断，拿到任务 id 后补发定向中断。
-            if (session?.abortFlag.v) interruptSessionPrompt(session, "提交期间已请求停止");
-
-
-            return r;
-
-
-        };
-
-
-        await app.queuePrompt(0);
-        // app.queuePrompt 会自行处理部分校验/提交错误，可能正常返回但并未入队。
-        // 此时不能等待一个永远不会产生的 execution_success 事件。
-        if (!submitted) throw new Error("本段未成功提交到执行队列，请检查节点校验错误或其他插件的排队拦截");
-
-
-    } finally {
-
-
-        api.queuePrompt = orig;
-
-
-    }
-
-
-    if (idBox.id) {
-
-
-        // 新版：/history 权威等待（绝对可靠，不受事件时序影响）
-
-
-        await waitForPromptDone(idBox.id);
-
-
-    } else {
-
-
-        // 老版本 api.queuePrompt 不返回 prompt_id：走原始事件等待
-
-
-        await done;
-
-
-    }
-
-
+    const result = await queueScoped(app, api, prompt => {
+        filterPromptOutput(prompt, downIds);
+        promptPatch?.(prompt);
+    });
+    idBox.id = result.prompt_id;
+    saveBatchCheckpoint(session, {promptId: idBox.id, submitting: false});
+    if (session?.abortFlag.v) interruptSessionPrompt(session, "提交期间已请求停止");
+    await waitForPromptDone(idBox.id);
     await waitQueueIdle();
     if (session?.currentPrompt === idBox) session.currentPrompt = null;
     return collected;
@@ -4333,7 +4146,7 @@ app.registerExtension({
                 if (inBranch && loaderNode?.properties?.xzgMultiVideo) {
                     return origQueuePrompt.call(api, index, prompt, ...rest);
                 }
-                if (!batchBusy && !prompt?.xzgExecuteToNode && inBranch) {
+                if (!batchBusy && !isPartialRun(prompt, rest[0]) && inBranch) {
                     // 吞掉这次提交（不真正入队），改为跑批处理
                     setTimeout(() => {
                         try {

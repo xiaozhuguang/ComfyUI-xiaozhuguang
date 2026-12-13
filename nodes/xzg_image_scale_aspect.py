@@ -181,6 +181,8 @@ class XiaozhuguangImageScaleByAspectRatioV2:
             orig_height, orig_width = orig_images[0].size(1), orig_images[0].size(2)
 
         if mask is not None:
+            if not mask.is_floating_point():
+                mask = mask.float()      # 上游遮罩可能用 uint8 省内存
             if mask.dim() == 2:
                 mask = torch.unsqueeze(mask, 0)
             for m in mask:
