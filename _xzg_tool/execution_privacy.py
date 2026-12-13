@@ -3,17 +3,32 @@
 from contextvars import ContextVar
 from functools import wraps
 from inspect import signature
+import logging
 
 
 _protected_nodes = ContextVar("xzg_protected_nodes", default=frozenset())
+_dynamic_prompt = ContextVar("xzg_dynamic_prompt", default=None)
 _private_preview = ContextVar("xzg_private_preview", default=False)
 _private_node_running = ContextVar("xzg_private_node_running", default=False)
 
 
 def _owner(node_id):
-    if not isinstance(node_id, str):
+    protected = _protected_nodes.get()
+    if not protected or not isinstance(node_id, str) or node_id in protected:
         return None
-    for outer_id in _protected_nodes.get():
+    # Loop clones keep the original display ID, but their execution IDs
+    # belong to the loop end. Descendants may use arbitrary graph IDs.
+    graph = _dynamic_prompt.get()
+    if graph is not None:
+        current = node_id
+        while current is not None:
+            if current in protected:
+                return current
+            display = graph.get_display_node_id(current)
+            if display in protected:
+                return display
+            current = graph.get_parent_node_id(current)
+    for outer_id in protected:
         if node_id.startswith(outer_id + "."):
             indices = node_id[len(outer_id) + 1:].split(".", 2)
             if len(indices) == 3 and indices[0].isdigit() and indices[1].isdigit():
@@ -25,10 +40,17 @@ def _visible_ids(node_ids):
     return [node_id for node_id in node_ids if _owner(node_id) is None]
 
 
+def _allow_public_log(record):
+    # File handlers don't necessarily write through ComfyUI's LogInterceptor.
+    return not _private_node_running.get()
+
+
 def _public_event(event, data):
     protected = _protected_nodes.get()
     if not protected or not isinstance(data, dict):
         return data
+    if event == "execution_cached":
+        return {**data, "nodes": _visible_ids(data.get("nodes", []))}
     if event == "progress_state":
         return {**data, "nodes": {
             node_id: state for node_id, state in data["nodes"].items()
@@ -62,7 +84,8 @@ def _public_event(event, data):
         if owner is not None:
             if event == "executed":
                 return None
-            return {**data, "node": owner, "display_node": owner}
+            public = {key: data[key] for key in ("prompt_id", "value", "max", "timestamp") if key in data}
+            return {**public, "node": owner, "display_node": owner}
     return data
 
 
@@ -80,13 +103,42 @@ def install(node_types):
     execute_node = execution.execute
     write_log = LogInterceptor.write
 
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_allow_public_log)
+
+    # Only internal image outputs omit the graph. Public saves remain reloadable.
+    image_class = getattr(getattr(execution, "nodes", None), "SaveImage", None)
+    if image_class is not None:
+        save_images = image_class.save_images
+
+        @wraps(save_images)
+        def save_public_images(self, images, filename_prefix="ComfyUI", prompt=None,
+                               extra_pnginfo=None, **kwargs):
+            if _private_node_running.get():
+                prompt = extra_pnginfo = None
+            return save_images(self, images, filename_prefix, prompt, extra_pnginfo, **kwargs)
+
+        image_class.save_images = save_public_images
+
     @wraps(execute_node)
     async def execute_private_node(server, dynprompt, caches, current_item, *args, **kwargs):
-        private = current_item in _protected_nodes.get() or _owner(current_item) is not None
+        protected = _protected_nodes.get()
+        if protected and _dynamic_prompt.get() is not dynprompt:
+            _dynamic_prompt.set(dynprompt)
+        owner = _owner(current_item)
+        private = current_item in protected or owner is not None
         token = _private_node_running.set(private)
+        preview_token = _private_preview.set(private)
         try:
-            return await execute_node(server, dynprompt, caches, current_item, *args, **kwargs)
+            result = await execute_node(server, dynprompt, caches, current_item, *args, **kwargs)
+            # The executor reports failures against the outermost parent.
+            # Restore the encrypted owner before status/history serialization.
+            if owner is not None and isinstance(result[1], dict):
+                status, error, exception = result
+                return status, {**error, "node_id": owner}, exception
+            return result
         finally:
+            _private_preview.reset(preview_token)
             _private_node_running.reset(token)
 
     @wraps(write_log)
@@ -102,6 +154,7 @@ def install(node_types):
             if node.get("class_type") in node_types
         )
         token = _protected_nodes.set(protected)
+        graph_token = _dynamic_prompt.set(None)
         preview_token = _private_preview.set(False)
         try:
             result = await execute(self, prompt, *args, **kwargs)
@@ -120,6 +173,7 @@ def install(node_types):
                     }
             return result
         finally:
+            _dynamic_prompt.reset(graph_token)
             _private_preview.reset(preview_token)
             _protected_nodes.reset(token)
 
@@ -135,11 +189,11 @@ def install(node_types):
     @wraps(send_sync)
     def send_public(self, event, data, sid=None):
         if event == BinaryEventTypes.PREVIEW_IMAGE_WITH_METADATA and _protected_nodes.get():
-            if _owner(data[1].get("node_id")) is not None:
+            if _private_node_running.get() or _owner(data[1].get("node_id")) is not None:
                 return
         if event == BinaryEventTypes.UNENCODED_PREVIEW_IMAGE and _protected_nodes.get():
             # The legacy binary event carries no node ID. Track its progress event.
-            if _private_preview.get():
+            if _private_node_running.get() or _private_preview.get():
                 return
         if event == "progress":
             _private_preview.set(_owner(data.get("node")) is not None)

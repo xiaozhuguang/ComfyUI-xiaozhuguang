@@ -26,17 +26,35 @@ function getHiddenWidget(node) {
     return (node.widgets || []).find((w) => (w.name || '').toLowerCase() === 'hiddenjson');
 }
 
-function getAdminPassword() {
+async function getAdminPassword() {
     try {
         const s = window.__xzgTools?.adminSecret?.();
         if (s) return s;
     } catch (e) { /* 忽略 */ }
-    return prompt('请输入管理员密码：') || '';
+    const dialog = document.createElement('dialog');
+    dialog.innerHTML = `<form method="dialog" autocomplete="off">
+        <label>管理员密码 <input type="password" autocomplete="off" autofocus required></label>
+        <button value="ok">确定</button>
+        <button value="cancel" formnovalidate>取消</button>
+    </form>`;
+    document.body.appendChild(dialog);
+    const input = dialog.querySelector('input');
+    try {
+        dialog.showModal();
+        await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+        return dialog.returnValue === 'ok' ? input.value : '';
+    } finally {
+        input.value = '';
+        dialog.remove();
+    }
 }
 
 async function postJSON(url, body) {
     const resp = await fetch(url, {
         method: 'POST',
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     });
@@ -132,8 +150,17 @@ async function updateNode(row, body, opts = {}) {
             }
             const candidate = res.new_execEncryptText;
             // 验证新数据可解析,才允许写回
-            const check = await postJSON(API.read, { hiddenJson: candidate, adminPassword: row.pwd });
-            if (check.success) break;
+            if (looksLikeCipher(candidate)) {
+                const check = await postJSON(API.read, { hiddenJson: candidate, adminPassword: row.pwd });
+                if (check.success) {
+                    if (typeof body.no_machine_bind === 'boolean' &&
+                        Boolean(check.no_machine_bind) !== body.no_machine_bind) {
+                        if (!silent) toast('绑定模式校验失败，原数据未改动。', false);
+                        return null;
+                    }
+                    break;
+                }
+            }
             if (attempt >= UPDATE_MAX_RETRY) {
                 if (!silent) toast(`节点 #${row.node.id}：后端多次重建数据均校验失败(大负载竞态),已放弃本次修改,原数据未改动`, false);
                 console.error('[xzg] update 新数据验证失败(已重试)', { attempts: attempt, len: candidate && candidate.length });
@@ -142,13 +169,20 @@ async function updateNode(row, body, opts = {}) {
             await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
         }
         const verified = res.new_execEncryptText;
+        if (!row.pwd || resolveCipher(row) !== goodCipher) {
+            toast('节点数据已变化，请重新打开管理面板。', false);
+            return null;
+        }
         row.widget.value = verified;
+        if (row.node.widgets_values_named && typeof row.node.widgets_values_named === 'object') {
+            row.node.widgets_values_named.hiddenJson = verified;
+        }
         try { if (row.node.properties) row.node.properties.hiddenJson = verified; } catch (e) { /* 忽略 */ }
         row.node.setDirtyCanvas?.(true, true);
         app.graph?.change?.();
         return res;
     } catch (err) {
-        if (!silent) toast(`节点 #${row.node.id} 请求异常：${err}`, false);
+        if (!silent) toast(`节点 #${row.node.id} 请求失败，请检查本地服务。`, false);
         return null;
     }
 }
@@ -158,7 +192,7 @@ async function readNode(row) {
     try {
         return await postJSON(API.read, { hiddenJson: resolveCipher(row), adminPassword: row.pwd });
     } catch (err) {
-        return { success: false, msg: String(err) };
+        return { success: false, msg: '请求失败，请检查本地服务。' };
     }
 }
 
@@ -170,7 +204,7 @@ async function showAuthDialog() {
         alert('当前画布没有找到目标节点');
         return;
     }
-    const pwd = getAdminPassword();
+    const pwd = await getAdminPassword();
     if (!pwd) return;
 
     let myMachineId = '';
@@ -194,22 +228,31 @@ async function showAuthDialog() {
         <div style="font-size:15px;font-weight:bold;">🔒 节点管理</div>
         <div style="color:#999;margin:4px 0 10px;">
             设置保存在每个工作流自己的内部数据内，互相独立。
-            ${myMachineId ? `本机设备码：<span style="color:#8ab4f8;user-select:all;">${shortId(myMachineId)}</span>` : ''}
+            <span id="xzg-device" style="color:#8ab4f8;user-select:all;"></span>
         </div>
         <div id="xzg-auth-rows"></div>
         <div style="display:flex;justify-content:flex-end;margin-top:10px;">
             <button id="xzg-auth-close" style="padding:6px 16px;border:1px solid #666;border-radius:6px;background:#3a3a3a;color:#ddd;cursor:pointer;">关闭</button>
         </div>`;
+    if (myMachineId) dlg.querySelector('#xzg-device').textContent = '本机设备码：' + shortId(myMachineId);
     overlay.appendChild(dlg);
     document.body.appendChild(overlay);
-    dlg.querySelector('#xzg-auth-close').onclick = () => overlay.remove();
-    overlay.addEventListener('click', (e) => { if (e.target === overlay) overlay.remove(); });
+    const rows = [];
+    const close = () => {
+        for (const row of rows) row.pwd = '';
+        overlay.remove();
+    };
+    dlg.querySelector('#xzg-auth-close').onclick = close;
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
 
     const rowsBox = dlg.querySelector('#xzg-auth-rows');
     for (const node of nodes) {
+        if (!overlay.isConnected) break;
         const widget = getHiddenWidget(node);
-        if (!widget || !widget.value) continue;
+        if (!widget) continue;
         const row = { node, widget, pwd, box: null };
+        if (!resolveCipher(row)) continue;
+        rows.push(row);
         const box = document.createElement('div');
         Object.assign(box.style, {
             border: '1px solid #444', borderRadius: '8px', padding: '10px', marginBottom: '10px',
@@ -375,8 +418,13 @@ async function renderRow(row, myMachineId) {
     // ── 模式切换（直接切换，不弹确认框、无提示，行内状态文本即时更新） ──
     checkbox.addEventListener('change', async () => {
         const want = checkbox.checked;
-        const r = await updateNode(row, { new_machines: [], no_machine_bind: want }, { silent: true });
+        checkbox.disabled = true;
+        const r = await updateNode(row, { new_machines: [], no_machine_bind: want });
         if (r) await renderRow(row, myMachineId);
+        else {
+            checkbox.checked = noBind;
+            checkbox.disabled = false;
+        }
     });
 }
 
@@ -407,16 +455,13 @@ async function encryptSelectedNodes() {
     }
     // 密码：优先取会话内已保存的；没有则直接输入。
     // 不依赖核心的设置对话框(其回读不稳定)——addHiddenNode 内部会自行保存传入的密码。
-    let secret = tools.adminSecret?.() || '';
-    if (!secret) {
-        secret = prompt('请输入密码：') || '';
+    try {
+        encryptBusy = true;
+        const secret = await getAdminPassword();
         if (!secret) {
             toast('已取消', false);
             return;
         }
-    }
-    try {
-        encryptBusy = true;
         for (const group of groups) {
             const result = await tools.addHiddenNode(group, secret, 0);
             if (result === false) {
@@ -427,8 +472,7 @@ async function encryptSelectedNodes() {
         app.canvas.selected_nodes = {};
         if (groups.length > 1) toast(`已安全拆分为 ${groups.length} 个加密节点，避免依赖循环`);
     } catch (err) {
-        console.error('[xzg] op failed:', err);
-        alert('步骤6失败：' + (err?.message || err));
+        alert('节点整理失败，请检查管理密码和节点配置。');
     } finally {
         encryptBusy = false;
     }
