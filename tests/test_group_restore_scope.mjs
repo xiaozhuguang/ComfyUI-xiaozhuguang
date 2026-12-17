@@ -21,6 +21,26 @@ function harness() {
 }
 const backup = () => ({ id: 'parent', title: 'Main group', nodeIds: [1], bounds: { x: 10, y: 20, w: 600, h: 400 } });
 
+test('group overlay clips nodes once even where they overlap and follows the canvas', () => {
+    const {root, app, group} = harness();
+    group.overlay = {style: {}};
+    group.groupEls = {g: {}};
+    app.canvas.ds = {scale: 2, offset: [-10, 5]};
+    root._nodes = [{boundingRect: [20, 10, 50, 50]}, {boundingRect: [50, 30, 50, 50]}];
+    group._clipOverlayToNodes(300, 200);
+    const holes = [...group.overlay.style.clipPath.matchAll(/M(\d+) (\d+)H(\d+)V(\d+)H\d+Z/g)]
+        .slice(1).map(m => m.slice(1).map(Number));
+    const count = (x, y) => holes.filter(([l,t,r,b]) => x >= l && x < r && y >= t && y < b).length;
+    assert.equal(count(20, 31), 1);
+    assert.equal(count(100, 100), 1);
+    assert.equal(count(180, 160), 1);
+    assert.equal(count(180, 40), 0);
+    root._nodes[0].boundingRect[0] = 500;
+    root._nodes.pop();
+    group._clipOverlayToNodes(300, 200);
+    assert.equal(group.overlay.style.clipPath, 'inset(0)');
+});
+
 test('group forwards nested output IDs and reports a rejected submission', async () => {
     const { app, group, root } = harness();
     const child = {_nodes: []};

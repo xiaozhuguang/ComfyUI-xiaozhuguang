@@ -31,7 +31,9 @@ PREVIEW_QUALITY = 82
 def output_frame(latent_index, latent_format):
     if type(latent_format).__name__.startswith("MiniMaxH3"):
         groups, remainder = divmod(latent_index, 5)
-        return groups * 17 + (4 * remainder - 3 if remainder else 0)
+        # H3 encodes 1 + 4 + 4 + 4 + 4 frames per block. The per-latent
+        # taeh3 preview tracks the final frame of each causal group.
+        return groups * 17 + 4 * remainder
     stride = getattr(latent_format, "temporal_downscale_ratio", None)
     if not stride:
         raise ValueError("The model does not describe its temporal scale")

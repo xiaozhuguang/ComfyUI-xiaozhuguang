@@ -81,12 +81,14 @@ app.registerExtension({
                 values[marginIndex] = 10;
                 info = { ...info, widgets_values: values };
             }
-            if (Array.isArray(info?.widgets_values) && !info.xzg_smoothing_frames) {
+            if (Array.isArray(info?.widgets_values) && !info.xzg_zero_off) {
                 const values = [...info.widgets_values];
                 for (const name of smoothingWidgets) {
                     const index = this.widgets?.findIndex(w => w.name === name) ?? -1;
                     if (index >= 0 && Number.isFinite(values[index])) {
-                        values[index] = Math.max(1, Math.min(240, Math.round(values[index] * 6)));
+                        const frames = info.xzg_smoothing_frames ? values[index]
+                            : Math.min(240, Math.round(values[index] * 6));
+                        values[index] = frames <= 1 ? 0 : Math.max(3, frames);
                     }
                 }
                 info = { ...info, widgets_values: values };
@@ -108,6 +110,7 @@ app.registerExtension({
             const result = serialize?.call(this, info, ...args);
             info.xzg_margin_percent = true;
             info.xzg_smoothing_frames = true;
+            info.xzg_zero_off = true;
             return result;
         };
     },

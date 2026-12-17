@@ -3087,6 +3087,24 @@ class XZGWorkflowsManager {
         if (!this._ownedWorkflowTabBar) {
             const bar = document.createElement("div");
             bar.className = "xzg-owned-workflow-tabs";
+            // 状态变化可能在按下与 click 之间触发 replaceChildren，导致点击目标消失。
+            bar.addEventListener("pointerdown", event => {
+                if (event.button !== 0 || bar.pressPending) return;
+                bar.pressPending = true;
+                const release = ev => {
+                    if (ev.type === "blur" && ev.target !== window) return;
+                    for (const type of ["pointerup", "pointercancel", "blur"]) {
+                        window.removeEventListener(type, release, true);
+                    }
+                    setTimeout(() => {
+                        bar.pressPending = false;
+                        if (this._ownedWorkflowTabBar === bar) this._renderOwnedWorkflowTabs();
+                    }, 0);
+                };
+                for (const type of ["pointerup", "pointercancel", "blur"]) {
+                    window.addEventListener(type, release, true);
+                }
+            });
             bar.setAttribute("role", "tablist");
             this._ownedWorkflowTabBar = bar;
             this._ensureOwnedWorkflowTabStyles();
@@ -3155,7 +3173,7 @@ class XZGWorkflowsManager {
 
     _renderOwnedWorkflowTabs() {
         const bar = this._ownedWorkflowTabBar;
-        if (!bar) return;
+        if (!bar || bar.pressPending) return;
         const store = app.extensionManager?.workflow;
         const workflows = Array.isArray(store?.openWorkflows) ? store.openWorkflows : [];
         const active = store?.activeWorkflow;
@@ -3288,7 +3306,13 @@ class XZGWorkflowsManager {
         const store = app.extensionManager?.workflow;
         if (store?.isActive?.(workflow)) return;
         if (!app.loadGraphData || !workflow) return;
-        const loaded = workflow.isLoaded ? workflow : await workflow.load();
+        // 标签创建后 store 可能替换同路径对象。load 也可能只更新对象而没有返回值。
+        const current = () => store?.openWorkflows?.find(w => w === workflow ||
+            (workflow.path && w.path === workflow.path));
+        const target = current() || workflow;
+        const result = target.isLoaded ? target : await target.load();
+        const live = current() || target;
+        const loaded = live.activeState || live.content ? live : (result || live);
         // 新版前端会在 configured 阶段直接读 activeState.extra；
         // activeState 为空时传入会抛 TypeError 并把画布留成空白。
         let state = loaded?.activeState;

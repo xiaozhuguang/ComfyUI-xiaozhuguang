@@ -12,6 +12,11 @@ DEFAULT_POSITION_SMOOTHING = 3.5
 DEFAULT_SCALE_SMOOTHING = 8.5
 
 
+def _smoothing_sigma(frames):
+    # Keep the original curve from 3 upwards, with distinct low strengths.
+    return (0.0, 0.35, 0.425)[frames] if 0 <= frames < 3 else frames / 6
+
+
 class XiaozhuguangATBC:
     CATEGORY = "小珠光/其他"
     DEPRECATED = True
@@ -33,8 +38,8 @@ class XiaozhuguangATBC:
                 "fill_color": ("STRING", {"default": "#FFFFFF", "tooltip": "边界超出时的填充颜色，支持hex格式(#FFFFFF/#FFF)或颜色名称(red/blue/green等)"}),
                 "sum_mask": ("BOOLEAN", {"default": False, "tooltip": "合并当前批次的全部遮罩，锁定原画面上的裁剪位置和大小。各帧输出各自的遮罩。"}),
                 "margin_percent": ("FLOAT", {"default": 10.0, "min": 0.0, "max": 100.0, "step": 1.0, "tooltip": "按遮罩外接框短边计算四边相同的像素边距，0关闭。自动比例以加边后的框确定宽高比，固定比例可能在某个方向额外留边。"}),
-                "position_smoothing_frames": ("INT", {"default": 21, "min": 1, "max": 240, "step": 1, "tooltip": "位置平滑的帧数，1关闭。平滑裁剪中心，也平滑人脸构图输出遮罩的中心。"}),
-                "scale_smoothing_frames": ("INT", {"default": 51, "min": 1, "max": 240, "step": 1, "tooltip": "缩放平滑的帧数，1关闭。平滑裁剪框大小，也平滑人脸构图输出遮罩的宽高。"}),
+                "position_smoothing_frames": ("INT", {"default": 21, "min": 0, "max": 240, "step": 1, "tooltip": "位置防抖的帧数，0关闭。平滑裁剪中心，也平滑人脸构图输出遮罩的中心。"}),
+                "scale_smoothing_frames": ("INT", {"default": 51, "min": 0, "max": 240, "step": 1, "tooltip": "缩放防抖的帧数，0关闭。平滑裁剪框大小，也平滑人脸构图输出遮罩的宽高。"}),
                 "contour_smoothing_radius": ("INT", {"default": 0, "min": 0, "max": 4, "step": 1, "tooltip": "计算裁剪框前，对齐相邻帧的输入遮罩并取中值，减少轮廓闪烁引起的裁剪跳动。数值为前后各取的帧数，0关闭。"}),
             }
         }
@@ -755,14 +760,14 @@ class XiaozhuguangATBC:
                         position_smoothing_frames=None, scale_smoothing_frames=None,
                         contour_smoothing_radius=0):
         if type(contour_smoothing_radius) is not int or not 0 <= contour_smoothing_radius <= 4:
-            raise ValueError("ATBC · 高级：轮廓平滑必须是 0 到 4 的整数。")
+            raise ValueError("ATBC · 高级：轮廓防抖必须是 0 到 4 的整数。")
         for frames in (position_smoothing_frames, scale_smoothing_frames):
-            if frames is not None and (type(frames) is not int or not 1 <= frames <= 240):
-                raise ValueError("ATBC 平滑帧数必须为 1 到 240 的整数。")
+            if frames is not None and (type(frames) is not int or not 0 <= frames <= 240):
+                raise ValueError("ATBC 防抖帧数必须为 0 到 240 的整数。")
         if position_smoothing_frames is not None:
-            face_position_smoothing = 0.0 if position_smoothing_frames == 1 else max(0.5, position_smoothing_frames / 6)
+            face_position_smoothing = _smoothing_sigma(position_smoothing_frames)
         if scale_smoothing_frames is not None:
-            face_scale_smoothing = 0.0 if scale_smoothing_frames == 1 else max(0.5, scale_smoothing_frames / 6)
+            face_scale_smoothing = _smoothing_sigma(scale_smoothing_frames)
         if isinstance(margin_percent, bool) or not isinstance(margin_percent, (int,float)) or not math.isfinite(margin_percent) or not 0 <= margin_percent <= 100:
             raise ValueError("ATBC：边距比例必须为0到100的有限数值。")
         # Accept saved API prompts from before removal of the smoothing widget.
@@ -776,7 +781,7 @@ class XiaozhuguangATBC:
             from .xzg_mask_cleanup_repair import XiaozhuguangMaskCleanupRepair
 
             mask, = XiaozhuguangMaskCleanupRepair().execute(
-                mask=mask, cleanup_enabled=False, contour_smoothing_radius=contour_smoothing_radius)
+                mask=mask, contour_smoothing_radius=contour_smoothing_radius)
         face_composition = crop_mode == "人脸构图"
         face_margin_percent = margin_percent if face_composition and min_margin is None else None
         if face_margin_percent is not None and enable_crop and not sum_mask and mask is not None:

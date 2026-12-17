@@ -216,6 +216,11 @@ class XiaozhuguangVideoScheduler:
                                                "sample_rate": AUDIO_SAMPLE_RATE}, fps, 1,
                                self._slice_masks(遮罩, 0, 1, full_frames[:1]))}
         index = int(当前段 or 0)
+        # 旧工作流直接提交新素材时可能附带上一轮段表和段号。
+        # 无图像的缓存请求必须严格校验，不能重复输出第一段。
+        if 图像 is not None and 段表 and 段表 != table and index >= len(segs):
+            print(f"[小珠光场景切点分段] 新素材段表已变化，旧索引 {index} 失效，从第 1 段开始")
+            index = 0
         if index < 0 or index >= len(segs):
             raise ValueError(f"当前段 {index} 超出缓存段表范围（共 {len(segs)} 段），请重新运行工作流")
         start, end = int(segs[index][0]), int(segs[index][1])

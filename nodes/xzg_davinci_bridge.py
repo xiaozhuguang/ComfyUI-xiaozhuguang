@@ -438,30 +438,39 @@ def topmost_video_at_playhead(timeline):
     return None, None
 
 
-def topmost_audio_at_playhead(timeline):
-    """返回播放头所在位置「最上面」的音频片段。
-
-    与 topmost_video_at_playhead 同语义，扫描 audio 轨道：从最上层往下找，
-    返回第一个覆盖播放头的音频片段。返回 (item, trackIndex) 或 (None, None)。
-    供音频导入判断「播放头处是否已有音频」及其前端对齐帧。
-    """
+def topmost_audio_at_playhead(timeline, playhead=None):
+    """查找覆盖指定帧的首条音轨。视频导入未指定帧时沿用实时播放头。"""
     try:
-        fps = float(timeline.GetSetting("timelineFrameRate") or 0)
-        if fps > 0:
-            tc = timeline.GetCurrentTimecode() or ""
-            playhead = _tc_to_frames(tc, fps)
-            if playhead is not None:
-                playhead -= _timeline_start_frames(timeline, fps)
-                n = timeline.GetTrackCount("audio")
-                for idx in range(1, n + 1):
-                    for it in (timeline.GetItemListInTrack("audio", idx) or []):
-                        s = int(it.GetStart())
-                        e = int(it.GetEnd())
-                        if s <= playhead < e:
-                            return it, idx
+        if playhead is None:
+            fps = float(timeline.GetSetting("timelineFrameRate") or 0)
+            if fps <= 0:
+                return None, None
+            playhead = _tc_to_frames(timeline.GetCurrentTimecode(), fps)
+            if playhead is None:
+                return None, None
+            playhead -= _timeline_start_frames(timeline, fps)
+        for idx in range(1, timeline.GetTrackCount("audio") + 1):
+            for it in timeline.GetItemListInTrack("audio", idx) or []:
+                if int(it.GetStart()) <= playhead < int(it.GetEnd()):
+                    return it, idx
     except Exception:
         pass
     return None, None
+
+
+def _audio_record_frame(tc, fps):
+    """Resolve 的 recordFrame 和片段 GetStart() 均使用时间线绝对帧。"""
+    nominal = round(fps)
+    frame = _tc_to_frames(tc, nominal)
+    if frame is None or nominal <= 0:
+        raise ValueError("无法解析播放头时码或帧率")
+    # 分号表示丢帧时码，每十分钟的第一分钟不跳号。
+    if ";" in tc and nominal in (30, 60, 120):
+        h, m = map(int, tc.replace(";", ":").split(":")[:2])
+        minutes = h * 60 + m
+        frame -= (nominal // 15) * (minutes - minutes // 10)
+    return frame
+
 
 def _pick_render_codec(project):
     """在达芬奇 GetRenderFormats/GetRenderCodecs 里挑选 H.264/MP4 格式/编码。
@@ -1401,8 +1410,7 @@ def action_import_audio(pargs):
 
     行为（不覆盖现有音频）：
     - ImportMedia 进当前媒体池（不建子夹）
-    - 对齐点以「音频轨道」为准：播放头处已有音频片段时，对齐该音频片段前端；
-      播放头处无音频片段时以当前播放头帧为起点
+    - 从导入前的播放头帧开始，已有音频只影响选轨
     - 目标轨道（不覆盖现有音频）：播放头处已有音频片段时，在其上方复用整条空白的
       音频轨道、没有才 AddTrack 新建；播放头处没有任何片段（含空时间线/播放头下无视频）
       时直接放入 A1（轨道 1），不找空白轨道、不新建轨道
@@ -1445,6 +1453,12 @@ def action_import_audio(pargs):
     if tl is None:
         return {"ok": False, "error": "未打开时间线，请在剪辑页打开一条时间线再导入"}
     orig_playhead_tc = _capture_playhead_timecode(tl)
+    try:
+        fps = float(tl.GetSetting("timelineFrameRate") or 0)
+        record_frame = _audio_record_frame(orig_playhead_tc, fps)
+    except Exception as e:
+        return {"ok": False, "error": f"读取播放头位置失败：{e}"}
+
 
     # 1) 导入媒体池。ImportMedia 返回 MediaPoolItem 列表；单个文件传列表最稳。
     try:
@@ -1462,31 +1476,10 @@ def action_import_audio(pargs):
         timeline_name = tl.GetName() or ""
     except Exception:
         timeline_name = ""
-    # 记录导入前播放头时码，导入完成后再恢复，避免播放头跳到新片段末尾
-    # 3) 对齐点：以「音频轨道」为准——取播放头所在最上层音频片段的前端；
-    #    播放头处无音频片段时以当前播放头帧为起点。
-    #    （用户要求：播放头处有音频就对齐该音频片段前端，而非视频片段）
-    src_item, src_track = topmost_audio_at_playhead(tl)
-    how_placed = "blank_track"
-    if src_item is not None:
-        try:
-            record_frame = int(src_item.GetStart())
-        except Exception as e:
-            return {"ok": False, "error": f"读取音频片段起始帧失败：{e}"}
-    else:
-        try:
-            fps = float(tl.GetSetting("timelineFrameRate") or 0)
-            if fps <= 0:
-                return {"ok": False, "error": "无法读取时间线帧率"}
-            tc = tl.GetCurrentTimecode() or ""
-            playhead = _tc_to_frames(tc, fps)
-            if playhead is None:
-                return {"ok": False, "error": "无法解析当前播放头时码"}
-            record_frame = playhead - _timeline_start_frames(tl, fps)
-            src_track = 0
-            how_placed = "playhead_start"
-        except Exception as e:
-            return {"ok": False, "error": f"读取播放头位置失败：{e}"}
+
+    # 3) 用同一帧选轨，避免导入媒体时播放头移动影响落点。
+    _, src_track = topmost_audio_at_playhead(tl, record_frame)
+    src_track = src_track or 0
 
     # 4) 目标音频轨道（与视频导入 action_import 同一套规则，避免空时间线上无谓新建轨道）：
     #    - 播放头处已有音频片段（src_track>0）：在其上方找整条空白的音频轨道，没有才新建，不覆盖现有音频
@@ -1514,7 +1507,7 @@ def action_import_audio(pargs):
         target_track = 1
         how_placed = "track_a1"
 
-    # 5) AppendToTimeline 落到目标音频轨道，recordFrame 对齐片段前端
+    # 5) AppendToTimeline 落到目标音频轨道，recordFrame 对齐导入前播放头
     #    （mediaType：1=视频 2=音频；音频无需 endFrame，默认到片段末尾）
     try:
         desc = {

@@ -53,7 +53,132 @@ def _patch_translation(previous, current, outline):
     return matrix
 
 
-def track_outline(image, frame_indices, start, end, polygon, progress=None):
+def _pin_motion(source, target, outline, last):
+    """Fit from the seed frame so small per-frame scale errors don't accumulate."""
+    if len(source) == 1:
+        # Keep the last scale and rotation if only one pin survives.
+        matrix = last.copy()
+        matrix[:2] += np.outer(target[0] - _project(source, last)[0], last[2])
+        return matrix, np.ones(1, bool)
+    simple, _ = cv2.estimateAffinePartial2D(source, target, ransacReprojThreshold=3)
+    if simple is None or not np.isfinite(simple).all():
+        return None, None
+    best = np.vstack((simple, [0., 0., 1.]))
+    baseline = _project(outline, best)
+    # Prefer the simpler model when more parameters only fit subpixel noise.
+    candidates = []
+    if len(source) >= 3:
+        affine, _ = cv2.estimateAffine2D(source, target, ransacReprojThreshold=3)
+        if affine is not None:
+            candidates.append(np.vstack((affine, [0., 0., 1.])))
+    if len(source) >= 4:
+        planar, _ = cv2.findHomography(source, target, cv2.RANSAC, 3)
+        if planar is not None:
+            candidates.append(planar)
+    def errors(matrix):
+        mapped = _project(source, matrix)
+        return np.linalg.norm(mapped - target, axis=1) if mapped is not None else None
+    residual = errors(best)
+    for candidate in candidates:
+        delta = errors(candidate)
+        if delta is None or np.minimum(delta, 5).mean() + .65 >= np.minimum(residual, 5).mean():
+            continue
+        # Reject folds and unstable extrapolation from tightly clustered pins.
+        box = _project(outline, candidate)
+        if (box is not None and baseline is not None and np.linalg.det(candidate) > 0
+                and np.linalg.norm(box - baseline, axis=1).max() < .35 * np.linalg.norm(np.ptp(baseline, axis=0))):
+            best, residual = candidate, delta
+    return best, residual <= 3
+
+
+def _pin_match(previous, current, center, seed, lost):
+    """Follow a small cluster near a click, falling back to the original template."""
+    x, y = np.rint(center).astype(int)
+    if not lost:
+        mask = np.zeros_like(previous)
+        cv2.circle(mask, (x, y), 8, 255, -1)
+        corners = cv2.goodFeaturesToTrack(previous, 10, .015, 3, mask=mask)
+        if corners is not None:
+            opts = dict(winSize=(15, 15), maxLevel=2)
+            moved, ok, err = cv2.calcOpticalFlowPyrLK(previous, current, corners, None, **opts)
+            if moved is not None and np.isfinite(moved).all():
+                back, reverse, _ = cv2.calcOpticalFlowPyrLK(current, previous, moved, None, **opts)
+                if back is not None:
+                    valid = ((ok & reverse).ravel().astype(bool) & (err.ravel() < 24)
+                             & (np.linalg.norm((back - corners)[:, 0], axis=1) < 1.2))
+                    if valid.any():
+                        shifts = (moved - corners)[valid, 0]
+                        shift = np.median(shifts, axis=0)
+                        consensus = np.linalg.norm(shifts - shift, axis=1) < 2
+                        if consensus.mean() >= .6:
+                            # Snap the measurement to the nearest consistent feature,
+                            # keeping the user's click offset and smoothing with its neighbors.
+                            distances = np.linalg.norm(corners[valid, 0][consensus] - center, axis=1)
+                            shift = np.average(shifts[consensus], axis=0, weights=1 / (1 + distances))
+                            return center + shift, 2 if consensus.sum() >= 3 else 1
+    if seed.std() >= 5:
+        match = _match_patch(current, seed, None)
+        if match is not None:
+            return match + (np.array(seed.shape[::-1]) - 1) / 2, 1
+    return center, 0
+
+
+def _track_pins(image, indices, start, end, outline, pins, progress):
+    _, h, w, _ = image.shape
+    size = np.array([w, h])
+    scale = np.diag([w, h, 1.])
+    source = np.asarray(pins, dtype=float) * size
+    positions = source.copy()
+    def crop(frame, origin, extent):
+        x, y = origin
+        right, bottom = extent
+        rgb = image[indices[frame], y:bottom, x:right, :3].detach().cpu().numpy()
+        return cv2.cvtColor(np.clip(rgb * 255, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY)
+    seeds = []
+    for p in source:
+        origin = np.maximum(0, np.floor(p).astype(int) - 16)
+        gray = crop(start, origin, np.minimum(size, origin + 33))
+        seeds.append(cv2.getRectSubPix(gray, (17, 17), tuple(map(float, p - origin))))
+    last = np.eye(3)
+    quality = np.full(len(source), 2)
+    result = dict(transforms=[], reliable=[], pins=[], reason="complete")
+    step = 1 if end > start else -1
+    for offset, frame in enumerate(range(start + step, end + step, step), 1):
+        measured = positions.copy()
+        for i, p in enumerate(positions):
+            radius = 96 if quality[i] else 144
+            center = np.rint(p).astype(int)
+            origin, extent = np.maximum(0, center - radius), np.minimum(size, center + radius)
+            current = crop(frame, origin, extent)
+            previous = crop(frame - step, origin, extent) if quality[i] else None
+            point, quality[i] = _pin_match(previous, current, p - origin, seeds[i], not quality[i])
+            measured[i] = point + origin
+            if not ((measured[i] >= 0) & (measured[i] < size)).all():
+                quality[i] = 0
+        valid = np.flatnonzero(quality)
+        accepted = False
+        if valid.size:
+            matrix, inliers = _pin_motion(source[valid], measured[valid], outline, last)
+            if matrix is not None and inliers.sum() >= max(1, math.ceil(valid.size * .6)):
+                before, after = _project(outline, last), _project(outline, matrix)
+                projected = _project(source, matrix)
+                if after is not None and projected is not None:
+                    ratio = np.linalg.norm(np.ptp(after, axis=0)) / max(1, np.linalg.norm(np.ptp(before, axis=0)))
+                    if .65 < ratio < 1.55:
+                        quality[valid[~inliers]] = 0
+                        positions = np.where(quality[:, None] > 0, measured, np.clip(projected, 0, size - 1))
+                        last, accepted = matrix, True
+        if not accepted:
+            quality[:] = 0
+        result["pins"].append(np.column_stack((positions / size, quality)).round(7).tolist())
+        result["transforms"].append(np.linalg.solve(scale, last @ scale).tolist())
+        result["reliable"].append(accepted)
+        if progress:
+            progress(offset)
+    return result
+
+
+def track_outline(image, frame_indices, start, end, polygon, progress=None, pins=None):
     if (type(start) is not int or type(end) is not int
             or not 0 <= start < len(frame_indices) or not 0 <= end < len(frame_indices) or start == end):
         raise ValueError("请选择有效的跟踪起点和方向")
@@ -66,6 +191,12 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None):
     _, height, width, _ = image.shape
     size = np.array([width, height])
     outline = np.asarray(polygon, dtype=np.float64) * size
+    if pins is not None and pins != []:
+        if (not isinstance(pins, list) or len(pins) > 32
+                or any(not isinstance(p, list) or len(p) != 2
+                       or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in p) for p in pins)):
+            raise ValueError("跟踪点无效，请重新选择画面内的点（最多 32 个）")
+        return _track_pins(image, frame_indices, start, end, outline, pins, progress)
     original = outline.copy()
     normalization = np.diag([width, height, 1.])
     accumulated = np.eye(3)

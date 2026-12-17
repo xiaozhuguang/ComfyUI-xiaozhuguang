@@ -645,6 +645,65 @@ const XZGGroup = {
         this.overlay.style.top = r.top + 'px';
         this.overlay.style.width = r.width + 'px';
         this.overlay.style.height = r.height + 'px';
+        this._clipOverlayToNodes(r.width, r.height);
+    },
+
+    // DOM 标题、边框和按钮共用裁剪路径，节点范围内的鼠标事件也穿透到画布。
+    _clipOverlayToNodes(width, height) {
+        const ds = app.canvas?.ds;
+        const boxes = [];
+        if (ds && Object.keys(this.groupEls).length) {
+            const [ox, oy] = ds.offset;
+            const scale = ds.scale;
+            for (const node of this._groupGraph()?._nodes || []) {
+                let bounds = node.boundingRect;
+                if (!bounds && node.pos && node.size) {
+                    const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT || 30;
+                    const collapsed = node.flags?.collapsed;
+                    bounds = [node.pos[0], node.pos[1] - title,
+                        collapsed ? node._collapsed_width || node.size[0] : node.size[0],
+                        title + (collapsed ? 0 : node.size[1])];
+                }
+                if (!bounds) continue;
+                const [x, y, w, h] = bounds;
+                const left = Math.floor((x + ox - 5) * scale);
+                const top = Math.floor((y + oy) * scale);
+                const right = Math.ceil((x + ox + w + 5) * scale);
+                const bottom = Math.ceil((y + oy + h) * scale);
+                if (w > 0 && h > 0 && right > 0 && bottom > 0 && left < width && top < height)
+                    boxes.push([Math.max(0, left), Math.max(0, top), Math.min(width, right), Math.min(height, bottom)]);
+            }
+        }
+        const key = [width, height, ...boxes].join(',');
+        if (this._clipKey === key && this._clipLayer === this.overlay) return;
+        this._clipKey = key;
+        this._clipLayer = this.overlay;
+        if (!boxes.length) {
+            this.overlay.style.clipPath = 'inset(0)';
+            return;
+        }
+        // 合并相交节点，防止 evenodd 在重叠处把标题栏重新露出来。
+        const holes = [];
+        for (const box of boxes) {
+            let pieces = [box];
+            for (const [l, t, r, b] of holes) {
+                if (box[2] <= l || box[0] >= r || box[3] <= t || box[1] >= b) continue;
+                const next = [];
+                for (const part of pieces) {
+                    const [x, y, u, v] = part;
+                    if (u <= l || x >= r || v <= t || y >= b) { next.push(part); continue; }
+                    if (x < l) next.push([x, y, l, v]);
+                    if (u > r) next.push([r, y, u, v]);
+                    if (y < t) next.push([Math.max(x,l), y, Math.min(u,r), t]);
+                    if (v > b) next.push([Math.max(x,l), b, Math.min(u,r), v]);
+                }
+                pieces = next;
+                if (!pieces.length) break;
+            }
+            holes.push(...pieces);
+        }
+        const path = holes.map(([l,t,r,b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('');
+        this.overlay.style.clipPath = `path(evenodd, "M0 0H${width}V${height}H0Z${path}")`;
     },
 
     _lastMouseX: 0,

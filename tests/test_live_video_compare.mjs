@@ -6,16 +6,16 @@ import { test } from "node:test";
 const source = fs.readFileSync(new URL("../web/xzg_video_compare.js", import.meta.url), "utf8")
   .replace(/^import .*;\r?\n/gm, "");
 
-test("late preview frames preserve the current step across single and comparison layouts", () => {
+function setup(canvas = null, decode) {
   const animations = [];
   const element = (tag) => ({
-    tag,
+    tag, complete: true, naturalWidth: 100, decode,
     style: {},
     children: [],
     append(...children) { this.children.push(...children); },
     get firstElementChild() { return this.children[0]; },
     addEventListener() {},
-    getContext() { return null; },
+    getContext() { return this.style.cssText?.includes("object-fit") ? canvas : null; },
     remove() { this.removed = true; },
     load() {},
     removeAttribute(name) { delete this[name]; },
@@ -36,6 +36,11 @@ test("late preview frames preserve the current step across single and comparison
     },
   });
   const viewer = vm.runInContext(source + "\ncreateViewer(node)", context);
+  return { viewer, context, animations };
+}
+
+test("late preview frames preserve the current step across single and comparison layouts", () => {
+  const { viewer, context, animations } = setup();
   const [panes, curves] = context.node.root.children;
   const referencePane = panes.children[0];
   const screen = panes.children[1].children[1];
@@ -81,4 +86,43 @@ test("late preview frames preserve the current step across single and comparison
   assert.equal(panes.style.gridTemplateColumns, "minmax(0,1fr)");
   assert.equal(referencePane.children[1].children[0].src, undefined);
   assert.match(screen.children.at(-1).src, /,solo$/);
+});
+
+test("slow reference seeks and JPEG decoding hold both panes and loop at frame centers", async () => {
+  const draws = [];
+  let finish;
+  const { viewer, context, animations } = setup({
+    clearRect() {}, drawImage(video) { draws.push(video.currentTime); },
+  }, () => new Promise(resolve => { finish = resolve; }));
+  const [left, right] = context.node.root.children[0].children;
+  const video = left.children[1].children[0];
+  const current = () => right.children[1].children.at(-1).src;
+  const tick = now => animations.shift()(now);
+  viewer.updateLive({ node_id: "7", run_id: "a", step: 1, total: 2,
+    reference: { source: "7", fps: 20, video: { filename: "ref.mp4" } },
+    frames: [{ time: 0, image: "A" }, { time: 0.1, image: "B" }] });
+  Object.assign(video, { currentTime: 0, readyState: 2, duration: 1, videoWidth: 100, videoHeight: 100 });
+  tick(0);
+  finish();
+  await Promise.resolve();
+  tick(16);
+  assert.match(current(), /,A$/);
+  tick(100);
+  video.seeking = true;
+  tick(350);
+  assert.match(current(), /,A$/);
+  assert.deepEqual(draws, [0.025]);
+  video.seeking = false;
+  tick(360);
+  assert.deepEqual(draws, [0.025]);
+  finish();
+  await Promise.resolve();
+  tick(370);
+  assert.match(current(), /,B$/);
+  tick(390);
+  finish();
+  await Promise.resolve();
+  tick(410);
+  assert.match(current(), /,A$/);
+  assert.deepEqual(draws, [0.025, 0.125, 0.025]);
 });

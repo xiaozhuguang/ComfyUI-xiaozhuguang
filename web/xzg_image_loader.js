@@ -567,6 +567,59 @@ function restoreCanvasSelection(canvas, previousNodes, loaderNode) {
     canvas.setDirty?.(true, true);
 }
 
+// 只扣除绘制在加载器上方的节点。可见块互不重叠，多节点交叠也不会重新露出预览。
+function imageLoaderClip(node, host, canvas, fallback) {
+    const nodes = canvas?.graph?._nodes;
+    const index = nodes?.indexOf(node) ?? -1;
+    if (index < 0 || index === nodes.length - 1 || !canvas.ds || !canvas.canvas) return fallback;
+    const width = host.offsetWidth, height = host.offsetHeight;
+    const rect = host.getBoundingClientRect();
+    if (!width || !height || !rect.width || !rect.height) return fallback;
+    const origin = canvas.canvas.getBoundingClientRect();
+    const {offset, scale} = canvas.ds;
+    const localX = x => ((x + offset[0]) * scale + origin.left - rect.left) * width / rect.width;
+    const localY = y => ((y + offset[1]) * scale + origin.top - rect.top) * height / rect.height;
+    let visible = [[0, 0, width, height]];
+    let clipped = false;
+    for (let i = index + 1; i < nodes.length; i++) {
+        const other = nodes[i];
+        let bounds = other.boundingRect;
+        if (!bounds && other.pos && other.size) {
+            const title = globalThis.LiteGraph?.NODE_TITLE_HEIGHT || 30;
+            const collapsed = other.flags?.collapsed;
+            bounds = [other.pos[0], other.pos[1] - title,
+                collapsed ? other._collapsed_width || other.size[0] : other.size[0],
+                title + (collapsed ? 0 : other.size[1])];
+        }
+        if (!bounds) continue;
+        const [x, y, w, h] = bounds;
+        const l = Math.floor(localX(x - 5)), r = Math.ceil(localX(x + w + 5));
+        const t = Math.floor(localY(y)), b = Math.ceil(localY(y + h));
+        if (!(w > 0 && h > 0 && l < width && t < height && r > 0 && b > 0)) continue;
+        clipped = true;
+        const next = [];
+        for (const part of visible) {
+            const [x1, y1, x2, y2] = part;
+            if (x2 <= l || x1 >= r || y2 <= t || y1 >= b) { next.push(part); continue; }
+            if (x1 < l) next.push([x1, y1, l, y2]);
+            if (x2 > r) next.push([r, y1, x2, y2]);
+            if (y1 < t) next.push([Math.max(x1,l), y1, Math.min(x2,r), t]);
+            if (y2 > b) next.push([Math.max(x1,l), b, Math.min(x2,r), y2]);
+        }
+        visible = next;
+        if (!visible.length) return "inset(100%)";
+    }
+    if (!clipped) return fallback;
+    // 保留右下角缩放手柄，沿 x+y=width+height-18 裁剪每块。
+    const limit = width + height - 18;
+    const path = visible.map(([l,t,r,b]) => {
+        if (l + t >= limit) return "";
+        const right = Math.min(r, limit - t), bottom = Math.min(b, limit - l);
+        return `M${l} ${t}H${right}V${Math.min(bottom, limit-right)}L${Math.min(right, limit-bottom)} ${bottom}H${l}Z`;
+    }).join("");
+    return path ? `path("${path}")` : "inset(100%)";
+}
+
 // Nodes 2.0 mounts DOM widgets without invoking the node's canvas draw hooks.
 function attachImageLoaderDOMWidget(node, ui, updateToolbar) {
     const widget = node.addDOMWidget("xzg_img_loader", "customwidget", ui.container, {
@@ -590,6 +643,18 @@ function attachImageLoaderDOMWidget(node, ui, updateToolbar) {
     // 在包裹层上裁掉右下角 18px 三角，让该区域指针事件穿透回画布（容器自身的同名裁剪保留兜底）。
     const RESIZE_CORNER_CLIP =
         "polygon(0 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%)";
+    let lastClip, lastHost;
+    ui.syncPreviewClip = () => {
+        const parent = ui.container.parentElement;
+        if (!ui.container.isConnected || !parent || parent.classList.contains("xzg-img-edit-workspace")) return;
+        const host = parent.classList.contains("dom-widget") ? parent : ui.container;
+        const clip = imageLoaderClip(node, host, app.canvas, RESIZE_CORNER_CLIP);
+        if (host !== lastHost || clip !== lastClip || !host.style.clipPath) {
+            host.style.clipPath = clip;
+            lastHost = host;
+            lastClip = clip;
+        }
+    };
     const sync = () => {
         const parent = ui.container.parentElement;
         if (parent !== wheelHost) {
@@ -597,12 +662,7 @@ function attachImageLoaderDOMWidget(node, ui, updateToolbar) {
             wheelHost = parent;
             wheelHost?.addEventListener("wheel", ui._onWheel, { passive: false });
         }
-        // 仅对常规态的 .dom-widget 包裹层生效；全屏编辑态（overlay）跳过
-        if (parent?.classList?.contains("dom-widget")) {
-            if (parent.style.clipPath !== RESIZE_CORNER_CLIP) {
-                parent.style.clipPath = RESIZE_CORNER_CLIP;
-            }
-        }
+        ui.syncPreviewClip();
         if (!ui.container.isConnected) return;
         const height = ui.container.clientHeight;
         if (height !== lastHeight) {
@@ -8051,6 +8111,7 @@ app.registerExtension({
 
             const origOnDrawBackground = nodeType.prototype.onDrawBackground;
             nodeType.prototype.onDrawBackground = function (ctx) {
+                this._xzgImgLoaderUI?.syncPreviewClip?.();
                 _updateToolbarIconSize(this);
                 if (this._xzgImgLoaderUI?._updateLabelScale) {
                     this._xzgImgLoaderUI._updateLabelScale();

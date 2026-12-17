@@ -4336,10 +4336,10 @@ class Xiaozhuguang {
                     }
                     if (isWorkflowDrag) {
                         self.addWorkflowToCanvasById(dragInfo.id);
+                        self.maybeCollapseAfterInsert();
                     } else {
-                        self.addNodeToCanvas(dragInfo.type);
+                        self.showNodeDragHint();
                     }
-                    self.maybeCollapseAfterInsert();
                 }
 
                 dragInfo = null;
@@ -5233,38 +5233,19 @@ class Xiaozhuguang {
         this._reorderData = null;
     }
 
-    addNodeToCanvas(nodeType) {
-        this.recordUse(nodeType);
-        try {
-            const node = LiteGraph.createNode(nodeType);
-            if (!node) {
-                console.error(`无法创建节点: ${nodeType}`);
-                return;
-            }
-
-            const canvas = app.canvas;
-            if (!canvas || !app.graph) {
-                console.error("画布或图未初始化");
-                return;
-            }
-
-            const graph = app.graph;
-
-            const viewCenterX = canvas.canvas.width / canvas.ds.scale / 2 - canvas.ds.offset[0];
-            const viewCenterY = canvas.canvas.height / canvas.ds.scale / 2 - canvas.ds.offset[1];
-            node.pos = [viewCenterX, viewCenterY];
-
-            graph.add(node);
-            canvas.setDirty(true, true);
-
-            if (node.onAdded) {
-                node.onAdded();
-            }
-
-            app.graph.change();
-        } catch (e) {
-            console.error("添加节点到画布失败:", e);
-        }
+    showNodeDragHint() {
+        this._nodeDragHint?.remove();
+        clearTimeout(this._nodeDragHintTimer);
+        const hint = document.createElement("div");
+        hint.setAttribute("role", "status");
+        hint.textContent = xzgT("请鼠标拖入节点到画布", "Drag the node onto the canvas.");
+        hint.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:100002;background:#181818ee;color:#FFD700;font-size:14px;padding:10px 20px;border-radius:8px;pointer-events:none;white-space:nowrap;";
+        document.body.appendChild(hint);
+        this._nodeDragHint = hint;
+        this._nodeDragHintTimer = setTimeout(() => {
+            hint.remove();
+            this._nodeDragHint = null;
+        }, 1500);
     }
 
     showAddCategoryDialog() {

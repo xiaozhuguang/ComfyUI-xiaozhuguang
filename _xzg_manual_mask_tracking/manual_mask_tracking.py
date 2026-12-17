@@ -76,7 +76,7 @@ async def track_manual_mask(request):
         try:
             result = await asyncio.to_thread(track_outline, image, entry["idx"],
                                              payload.get("start"), payload.get("end"),
-                                             payload.get("polygon"), progress)
+                                             payload.get("polygon"), progress, payload.get("pins"))
         finally:
             if job:
                 _TRACK_PROGRESS.pop(job, None)
@@ -508,16 +508,16 @@ class VideoManualMaskTracker:
 
         manual_kf, sample_idx, fill_edges, empty_ranges = _parse_regions(regions_data)
         preview, sample_idx_out, vid = _build_preview(image, max_side=768, max_frames=n)
-        external_tracks = {}
+        held_transitions = {}
         try:
             data = json.loads(regions_data) if isinstance(regions_data, str) else regions_data
+            if isinstance(data.get("hidden_transitions"), dict):
+                held_transitions = data["hidden_transitions"]
             auto = data.get("auto_tracking", {})
             source_id = data.get("video_id") or (auto.get("video_id") if isinstance(auto, dict) else None)
             if source_id and source_id != vid:
                 manual_kf = {}
             tracked = auto["tracks"] if auto["video_id"] == vid else {}
-            if auto["video_id"] == vid and isinstance(auto.get("external_tracks"), dict):
-                external_tracks = auto["external_tracks"]
             if not isinstance(tracked, dict):
                 tracked = {}
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -584,13 +584,41 @@ class VideoManualMaskTracker:
             rectangles = [None] * n
             aligned_polygons = {}
             # 允许遮罩为空时的留空区间：这些帧既不取关键帧/跟踪，也不插值，直接留空
-            empty_spans = _empty_actual_ranges(empty_ranges.get(track_id), sample_idx)
+            empty_spans = _empty_actual_ranges(empty_ranges.get(track_id), sample_idx) if not fill_edges else []
+            held_pairs = set(_empty_actual_ranges(held_transitions.get(track_id), sample_idx))
+            # 有效跟踪段隔开的两颗关键帧不能跨段插值。
+            if len(keys) >= 2:
+                for frame, region in auto_frames.items():
+                    if not isinstance(region, dict) or region.get("tracking_reliable") is False:
+                        continue
+                    if not str(frame).isdecimal():
+                        continue
+                    actual = int(frame)
+                    index = bisect_right(keys, actual)
+                    if 0 < index < len(keys) and actual != keys[index - 1]:
+                        held_pairs.add((keys[index - 1], keys[index]))
+            # 纯跟踪轨道可能只有零散的导入帧，缺帧时沿用最近的有效框。
+            fallback_frames = []
+            if fill_edges and not keys:
+                fallback_frames = sorted(int(f) for f, box in auto_frames.items()
+                                         if str(f).isdecimal() and int(f) < n and isinstance(box, dict))
             for t in range(n):
                 if empty_spans and any(a <= t <= b for a, b in empty_spans):
                     continue
                 boxes_here = kf_actual.get(t)
                 if boxes_here is None:
                     region = auto_frames.get(str(t))
+                    if region is None and fallback_frames:
+                        pos = bisect_right(fallback_frames, t)
+                        candidates = fallback_frames[max(0, pos - 1):pos + 1]
+                        nearest = min(candidates, key=lambda f: abs(f - t))
+                        region = auto_frames[str(nearest)]
+                    # 跟踪失败帧只是占位（tracking_reliable=false）：夹在两个手工关键帧之间时
+                    # 按自然过渡插值，与前端时间轴虚线一致；其余情况仍沿用占位框
+                    if isinstance(region, dict) and region.get("tracking_reliable") is False and keys:
+                        index = bisect_right(keys, t)
+                        if 0 < index < len(keys):
+                            region = None
                     if isinstance(region, dict):
                         boxes_here = [region]
                 if boxes_here is None:
@@ -598,7 +626,7 @@ class VideoManualMaskTracker:
                         continue
                     index = bisect_right(keys, t)
                     if index == 0 or index == len(keys):
-                        if not fill_edges or external_tracks.get(track_id):
+                        if not fill_edges:
                             continue
                         boxes_here = kf_actual[keys[0] if index == 0 else keys[-1]]
                     else:
@@ -606,7 +634,9 @@ class VideoManualMaskTracker:
                         ra, rb = kf_actual[a][0], kf_actual[b][0]
                         tt = (t - a) / (b - a)
                         pa, pb = ra.get("poly"), rb.get("poly")
-                        if (isinstance(pa, list) and isinstance(pb, list)
+                        if (a, b) in held_pairs:
+                            boxes_here = kf_actual[a]
+                        elif (isinstance(pa, list) and isinstance(pb, list)
                                 and len(pa) == len(pb) and len(pa) >= 3):
                             if index not in aligned_polygons:
                                 aligned_polygons[index] = _align_poly(pb, pa)

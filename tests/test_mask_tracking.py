@@ -6,9 +6,10 @@ import cv2
 import numpy as np
 
 
-track_outline = runpy.run_path(
+tracking = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "_xzg_manual_mask_tracking/mask_tracking.py")
-)["track_outline"]
+)
+track_outline = tracking["track_outline"]
 
 
 class Frames(np.ndarray):
@@ -32,12 +33,60 @@ class MaskTrackingTest(unittest.TestCase):
         self.target[59:85, 141:173] = patch + 50
         self.outline = np.array([[70, 75], [102, 75], [102, 101], [70, 101]])
 
-    def track(self, images):
+    def track(self, images, pins=None, reverse=False):
         size = np.array(self.reference.shape[::-1])
         rgb = np.repeat(np.stack(images)[..., None], 3, axis=-1)
         frames = (rgb.astype(np.float32) / 255).view(Frames)
-        return track_outline(frames, list(range(len(images))), 0, len(images) - 1,
-                             (self.outline / size).tolist())
+        start, end = (len(images) - 1, 0) if reverse else (0, len(images) - 1)
+        return track_outline(frames, list(range(len(images))), start, end,
+                             (self.outline / size).tolist(), pins=pins)
+
+    def test_pin_reacquires_outside_mask_after_gap_in_both_directions(self):
+        self.outline += 50
+        for reverse in (False, True):
+            images = [self.reference, self.blank, self.target]
+            result = self.track(images[::-1] if reverse else images, [[86/320, 88/180]], reverse)
+            self.assertEqual(result["reliable"], [False, True])
+            self.assertEqual(result["pins"][0][0][2], 0)
+            self.assertEqual(result["pins"][1][0][2], 1)
+            np.testing.assert_allclose(np.array(result["transforms"][1])[:2, 2] * [320, 180], [71, -16])
+
+    def test_pins_follow_moving_subject_despite_static_background(self):
+        background = np.random.default_rng(2).integers(0, 255, self.reference.shape, dtype=np.uint8)
+        self.outline = np.array([[20, 10], [210, 10], [210, 160], [20, 160]])
+        images = []
+        for dx in range(0, 31, 5):
+            frame = background.copy()
+            frame[75:101, 70+dx:102+dx] = self.reference[75:101, 70:102]
+            images.append(frame)
+        pins = [[80/320, 87/180], [92/320, 87/180]]
+        result = self.track(images, pins)
+        self.assertTrue(all(result["reliable"]))
+        actual = np.array(result["pins"][-1])[:, :2]
+        np.testing.assert_allclose((actual - pins) * [320, 180], [[30, 0], [30, 0]], atol=1)
+
+    def test_invalid_pins_and_legacy_fallback(self):
+        for pins in ([[1.5, 0]], [[0, float("nan")]], [[0, 0]] * 33):
+            with self.assertRaises(ValueError):
+                self.track([self.reference, self.target], pins)
+        self.assertNotIn("pins", self.track([self.reference, self.target], []))
+
+    def test_pin_motion_models_and_outlier(self):
+        fit, project = tracking["_pin_motion"], tracking["_project"]
+        points = np.float64([[0, 0], [100, 0], [100, 100], [0, 100], [50, 50]])
+        for count, warp in (
+            (2, [[1, -.1, 5], [.1, 1, 8], [0, 0, 1]]),
+            (3, [[1, .1, 5], [0, 1, 8], [0, 0, 1]]),
+            (4, [[1, 0, 5], [0, 1, 8], [.001, -.001, 1]]),
+        ):
+            target = project(points, np.array(warp))
+            matrix, valid = fit(points[:count], target[:count], points[:4], np.eye(3))
+            self.assertTrue(valid.all())
+            np.testing.assert_allclose(project(points, matrix), target, atol=.01)
+        target = points + [6, -4]
+        target[-1] += 50
+        _, valid = fit(points, target, points[:4], np.eye(3))
+        self.assertEqual(valid.tolist(), [True, True, True, True, False])
 
     def test_patch_recovers_after_gap_and_brightness_change(self):
         result = self.track([self.reference, self.blank, self.target])

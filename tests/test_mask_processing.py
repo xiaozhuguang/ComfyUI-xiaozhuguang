@@ -22,6 +22,26 @@ ATBC = load_node("xzg_atbc").XiaozhuguangATBC
 
 
 class MaskProcessingTest(unittest.TestCase):
+    def test_zero_disables_all_stabilizers(self):
+        for cls in (Cleanup, ATBC):
+            for key in ("position_smoothing_frames", "scale_smoothing_frames", "contour_smoothing_radius"):
+                self.assertEqual(cls.INPUT_TYPES()["optional"][key][1]["min"], 0)
+        mask = torch.zeros(5, 64, 64)
+        mask[:, 12:32, 12:32] = 1
+        mask[2, 12:48, 12:48] = 1
+        for key in ("position_smoothing_frames", "scale_smoothing_frames", "contour_smoothing_radius"):
+            self.assertIs(self.process(mask, **{key:0}), mask)
+            self.assertFalse(torch.equal(self.process(mask, **{key:1}), mask), key)
+
+    def test_no_area_filtering(self):
+        removed = {"cleanup_enabled", "threshold", "min_pixels", "method", "min_frames", "edge_grow", "shrink"}
+        self.assertTrue(removed.isdisjoint(Cleanup.INPUT_TYPES()["required"]))
+        mask = torch.zeros(3, 24, 24)
+        mask[1, 8, 8] = .2
+        torch.testing.assert_close(self.node.execute(mask=mask)[0], mask)
+        expanded = self.node.execute(mask=mask, erode_dilate=1)[0]
+        self.assertEqual(torch.count_nonzero(expanded).item(), 9)
+
     def setUp(self):
         self.node = Cleanup()
         management = types.ModuleType("comfy.model_management")
@@ -31,10 +51,10 @@ class MaskProcessingTest(unittest.TestCase):
         self.addCleanup(self.stubs.stop)
 
     def process(self, mask=None, **options):
-        return self.node.execute(mask=mask, cleanup_enabled=False, **options)[0]
+        return self.node.execute(mask=mask, **options)[0]
 
     def test_no_mask_is_allowed_with_every_operation_enabled(self):
-        self.assertEqual(self.node.execute(mask=None, mask_binarize=True, erode_dilate=8, repair_enabled=True), (None,))
+        self.assertEqual(self.node.execute(mask=None, mask_binarize=True, erode_dilate=8, fill_holes=1), (None,))
         self.assertEqual(self.node.execute(mask=torch.empty(0, 9, 9), mask_binarize=True), (None,))
         self.assertIn("mask", Cleanup.INPUT_TYPES()["optional"])
 
@@ -53,7 +73,7 @@ class MaskProcessingTest(unittest.TestCase):
         torch.testing.assert_close(smooth, expected)
         torch.testing.assert_close(self.process(mask[:1], temporal_smooth_radius=1), mask[:1])
         binary = self.process(mask, temporal_smooth_radius=1, mask_binarize=True)
-        torch.testing.assert_close(binary, (smooth > .5).to(dtype=mask.dtype))
+        torch.testing.assert_close(binary, (smooth > .3).to(dtype=mask.dtype))
 
     def test_position_and_scale_smoothing_change_mask_geometry_independently(self):
         mask = torch.zeros(3, 25, 25)
@@ -92,15 +112,17 @@ class MaskProcessingTest(unittest.TestCase):
         torch.testing.assert_close(self.process(flicker, contour_smoothing_radius=0), flicker)
         for radius in (1, 2):
             with self.subTest(radius=radius):
+                smoothed = self.process(flicker, contour_smoothing_radius=radius)
+                torch.testing.assert_close((smoothed > .5).float(), mask)
                 output = self.process(flicker, contour_smoothing_radius=radius, mask_binarize=True)
-                torch.testing.assert_close(output, mask)
+                torch.testing.assert_close(output, (smoothed > .3).float())
 
     def test_binary_only_and_exact_threshold(self):
-        mask = torch.tensor([[[0., .3, .5, .51, 1.]]], dtype=torch.float64)
-        output = self.process(mask, mask_binarize=True, mask_threshold=.5)
+        self.assertNotIn("mask_threshold", Cleanup.INPUT_TYPES()["required"])
+        mask = torch.tensor([[[0., .2999, .3, .3001, 1.]]], dtype=torch.float64)
+        output = self.process(mask, mask_binarize=True)
         torch.testing.assert_close(output, torch.tensor([[[0., 0., 0., 1., 1.]]], dtype=mask.dtype))
-        self.assertEqual(self.process(mask, mask_binarize=True, mask_threshold=0).sum().item(), 4)
-        self.assertEqual(self.process(mask, mask_binarize=True, mask_threshold=1).sum().item(), 0)
+        torch.testing.assert_close(self.process(mask, mask_binarize=False), mask)
 
     def test_expand_is_independent_and_preserves_soft_values(self):
         mask = torch.zeros(1, 9, 9)
@@ -113,18 +135,35 @@ class MaskProcessingTest(unittest.TestCase):
         self.assertEqual(tapered.max().item(), mask.max().item())
         self.assertEqual(torch.count_nonzero(self.process(mask, erode_dilate=-1)).item(), 0)
 
-    def test_binarization_runs_after_blur(self):
+    def test_binarization_runs_after_repair_without_blur(self):
+        self.assertNotIn("blur", Cleanup.INPUT_TYPES()["required"])
         mask = torch.zeros(1, 9, 9)
-        mask[:, 3:6, 3:6] = 1
-        soft = self.process(mask, repair_enabled=True, blur=2)
-        binary = self.process(mask, repair_enabled=True, blur=2, mask_binarize=True, mask_threshold=.3)
+        mask[:, 3:6, 3:6] = .6
+        mask[:, 4, 4] = 0
+        soft = self.process(mask, fill_holes=1)
+        binary = self.process(mask, fill_holes=1, mask_binarize=True)
         torch.testing.assert_close(binary, (soft > .3).to(dtype=mask.dtype))
 
-    def test_expansion_does_not_enable_other_repairs(self):
+    def test_independent_repairs_without_switch(self):
+        self.assertNotIn("repair_enabled", Cleanup.INPUT_TYPES()["required"])
         mask = torch.zeros(1, 9, 9)
         mask[0, 4, 4] = 1
-        output = self.process(mask, erode_dilate=1, blur=4, fill_holes=3)
-        torch.testing.assert_close(output, self.process(mask, erode_dilate=1))
+        torch.testing.assert_close(self.process(1-mask, fill_holes=1), torch.ones_like(mask))
+        torch.testing.assert_close(self.process(mask, remove_isolated_pixels=1), torch.zeros_like(mask))
+        torch.testing.assert_close(self.process(mask, smooth=3), torch.zeros_like(mask))
+
+    def test_isolated_pixels_preserve_attached_detail_and_grayscale(self):
+        mask = torch.zeros(2, 24, 24)
+        mask[:, 3:10, 3:10] = .8
+        mask[:, 6, 10:18] = .25
+        mask[:, 7, 18] = .9
+        mask[1, 20, 1:5] = .6
+        expected = mask.clone()
+        mask[0, 20, 1:4] = .6
+        mask[:, 0, 0] = 1
+        torch.testing.assert_close(self.process(mask, remove_isolated_pixels=3), expected)
+        torch.testing.assert_close(self.process(mask, remove_isolated_pixels=3, erode_dilate=1),
+                                   self.process(expected, erode_dilate=1))
 
     def test_torch_morphology_matches_scipy_without_allocating_cuda(self):
         values = np.random.default_rng(42).random((2, 7, 9), dtype=np.float32)
@@ -132,11 +171,11 @@ class MaskProcessingTest(unittest.TestCase):
         for expansion in (-2, 2):
             for tapered in (False, True):
                 with self.subTest(expansion=expansion, tapered=tapered):
-                    expected = self.node._repair_cpu(values.copy(), expansion, 0, 0, 0, 0, ndi, lambda: None, tapered)
+                    expected = self.node._repair_cpu(values.copy(), expansion, 0, 0, ndi, lambda: None, tapered)
                     with patch.object(torch, "device", return_value=cpu_device), \
                             patch.object(torch.cuda, "current_device", return_value=0), \
                             patch.object(torch.cuda, "mem_get_info", return_value=(1024**3, 1024**3)):
-                        actual = self.node._repair_gpu(values.copy(), expansion, 0, 0, 0, 0, lambda: None, tapered)
+                        actual = self.node._repair_gpu(values.copy(), expansion, 0, 0, lambda: None, tapered)
                     np.testing.assert_array_equal(actual, expected)
 
     def test_atbc_only_exposes_mask_and_no_binary_controls(self):

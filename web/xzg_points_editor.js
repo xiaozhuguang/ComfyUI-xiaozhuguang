@@ -5,6 +5,10 @@ import { xzgT } from "./xzg_i18n.js";
 
 const maskHistoryRecorders = new WeakMap();
 const emptyTrackingViewers = new WeakMap();
+// 标签切换会重建节点。只保留预览清单和视图，标注始终从 regions_data 读取。
+const trackingPreviews = new Map();
+// 同一页面的全部手工跟踪节点共用一次加点提示。
+let trackingPinHintShown = false;
 api.addEventListener("xzg_manual_tracking_empty", ({detail}) => {
     if (!detail) return;
     const node = app.graph?.getNodeById(detail.node);
@@ -1005,6 +1009,7 @@ function wm_ensureViewer(node) {
             extraSelectedTracks.delete(tid);
             state.curveDraft = null; state.curveDrag = null; state.rectDrag = null;
             state.trackingAreaDraft = null;
+            state.pinDrag = null;
             state.trackId = tid; state.shapeSelected = true;
             refreshTrackBtns();
             redraw();
@@ -1025,7 +1030,9 @@ function wm_ensureViewer(node) {
                 delete state.autoTracking.tracks[tid];
                 if (state.autoTracking.external_tracks) delete state.autoTracking.external_tracks[tid];
                 if (state.trackingAreas) delete state.trackingAreas[tid];
+                delete state.trackingPins?.[tid];
                 delete state.emptyRanges[tid];
+                delete state.hiddenTransitions[tid];
                 trackUnlocked.delete(tid);
                 extraSelectedTracks.delete(tid);
             }
@@ -1057,12 +1064,20 @@ function wm_ensureViewer(node) {
                     e.stopPropagation();
                     const selected = t === state.trackId || extraSelectedTracks.has(t);
                     const tids = selected ? [state.trackId, ...extraSelectedTracks] : [t];
-                    showBarMenu(e.clientX, e.clientY, [
-                        {
-                            label: tids.length > 1 ? "删除所选分类" : "删除当前分类",
-                            fn: () => deleteTracks(tids),
+                    const items = [];
+                    if (tids.some(tid => Object.keys(state.trackingPins?.[tid] || {}).length)) items.push({
+                        label: "清空所选轨道的跟踪点（保留遮罩）",
+                        fn: () => {
+                            for (const tid of tids) delete state.trackingPins[tid];
+                            writeData();
+                            redraw();
                         },
-                    ]);
+                    });
+                    items.push({
+                        label: tids.length > 1 ? "删除所选分类" : "删除当前分类",
+                        fn: () => deleteTracks(tids),
+                    });
+                    showBarMenu(e.clientX, e.clientY, items);
                 });
                 Object.assign(b.style, {width: "24px", height: "30px", fontSize: "14px"});
                 colorTracks.appendChild(b); trackBtns.push(b);
@@ -1071,8 +1086,7 @@ function wm_ensureViewer(node) {
         const addTrackBtn = document.createElement("button");
         addTrackBtn.type = "button";
         addTrackBtn.textContent = "+";
-        addTrackBtn.title = "增加颜色轨道";
-        addTrackBtn.setAttribute("aria-label", addTrackBtn.title);
+        addTrackBtn.setAttribute("aria-label", "增加颜色轨道");
         addTrackBtn.style.cssText = "width:22px;height:22px;padding:0;line-height:1;border:none;border-radius:4px;background:transparent;color:#aaa;font-size:14px;cursor:pointer;";
         addTrackBtn.onclick = e => {
             e.stopPropagation();
@@ -1088,15 +1102,13 @@ function wm_ensureViewer(node) {
         const fillEdgesBtn = document.createElement("button");
         fillEdgesBtn.type = "button";
         fillEdgesBtn.style.cssText = "width:36px;height:36px;padding:0;border:none;border-radius:4px;color:#eee;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0;";
+        fillEdgesBtn.style.cssText += ";width:auto;min-width:54px;padding:0 6px;font-size:12px;white-space:nowrap;text-align:center;";
         const refreshFillEdgesBtn = () => {
             const allowEmpty = !state.fillEdges;
-            fillEdgesBtn.innerHTML = allowEmpty
-                ? '<svg width="21.6" height="21.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 12h5"/><path d="m4 20 16-16"/></svg>'
-                : '<svg width="21.6" height="21.6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M8 9h8M8 12h5"/><path d="M8 16h8"/></svg>';
-            fillEdgesBtn.title = allowEmpty
+            fillEdgesBtn.textContent = allowEmpty ? "允空 开" : "允空 关";
+            fillEdgesBtn.setAttribute("aria-label", allowEmpty
                 ? "允许遮罩为空：轨道首尾没有标注的帧留空（点击关闭）"
-                : "允许遮罩为空：关闭，轨道首尾沿用最近的遮罩（点击开启）";
-            fillEdgesBtn.setAttribute("aria-label", fillEdgesBtn.title);
+                : "允许遮罩为空：关闭，轨道首尾沿用最近的遮罩（点击开启）");
             fillEdgesBtn.setAttribute("aria-pressed", String(allowEmpty));
             fillEdgesBtn.style.background = allowEmpty ? "#6b522b" : "#3a3a3c";
         };
@@ -1104,6 +1116,7 @@ function wm_ensureViewer(node) {
             e.stopPropagation();
             // Pointer clicks should not leave the toggle focused during frame stepping.
             if (e.detail > 0) fillEdgesBtn.blur();
+            closeBarMenu();
             state.fillEdges = !state.fillEdges;
             // 关闭「允许遮罩为空」= 全片每帧都要有遮罩：清掉之前记录的留空区间
             if (state.fillEdges && Object.keys(state.emptyRanges).length) state.emptyRanges = {};
@@ -1117,7 +1130,7 @@ function wm_ensureViewer(node) {
         let _solo = false;
         const soloBtn = document.createElement("div");
         soloBtn.style.cssText = "height:20px;padding:0 8px;display:flex;align-items:center;justify-content:center;cursor:pointer;border-radius:4px;background:#3a3a3c;font-size:14px;font-weight:400;user-select:none;white-space:nowrap;flex-shrink:0;margin-left:4px;border:none;box-sizing:border-box;";
-        soloBtn.title = "仅显示当前颜色分类的关键帧与画框（再次点击恢复显示全部分类）";
+        soloBtn.setAttribute("aria-label", "仅显示当前颜色分类的关键帧与画框（再次点击恢复显示全部分类）");
         const SOLO_TEXT_ON = "当前轨道";
         soloBtn.style.color = "#fff";
         const refreshSoloBtn = () => {
@@ -1143,7 +1156,7 @@ function wm_ensureViewer(node) {
         const mkCtrlBtn = (label, title) => {
             const btn = document.createElement("div");
             btn.textContent = label;
-            btn.title = title;
+            btn.setAttribute("aria-label", title);
             btn.style.cssText = "height:20px;min-width:20px;padding:0 4px;display:flex;align-items:center;justify-content:center;cursor:pointer;border-radius:4px;background:#3a3a3c;font-size:14px;color:#ccc;user-select:none;white-space:nowrap;flex-shrink:0;margin-left:4px;border:none;box-sizing:border-box;";
             btn.onmouseover = () => {
                 if (btn.getAttribute("aria-disabled") !== "true") btn.style.backgroundColor = "#4a4a4e";
@@ -1198,7 +1211,7 @@ function wm_ensureViewer(node) {
             return btn;
         };
         const autoTrackBtns = trackDirections.map(([direction, label, title]) => {
-            const btn = mkTrackingBtn(label, `${title}。右键可清除当前轨道的自动结果`);
+            const btn = mkTrackingBtn(label, `${title}。画好遮罩后 Shift+左键添加跟踪点（优先于独立区域），拖动调整，Shift+右键删除。绿：正常，黄：待确认，红：丢失`);
             btn.innerHTML = trackingButtonIcon(direction);
             btn.setAttribute("aria-label", label);
             btn.style.width = "58px";
@@ -1212,37 +1225,10 @@ function wm_ensureViewer(node) {
                 e.stopPropagation();
                 if (!trackingRequest) runMaskTracking(direction);
             };
+            // 自动跟踪按钮不再提供右键菜单：右键为浏览器原生行为，不弹任何条目
             btn.oncontextmenu = e => {
                 e.preventDefault();
                 e.stopPropagation();
-                const track = state.trackId;
-                if (trackingRequest) return;
-                const frame = state.frameIdx;
-                const items = [{
-                    label: "绘制独立跟踪区域",
-                    fn: () => {
-                        state.trackingAreaDraft = {track, frame};
-                        trackingNotice("在当前画面拖出矩形，圈住与目标一起移动的纹理");
-                    },
-                }];
-                if (state.trackingAreas?.[track]?.[frame]) items.push({
-                    label: "取消当前帧的独立跟踪区域",
-                    fn: () => {
-                        delete state.trackingAreas[track][frame];
-                        writeData();
-                    },
-                });
-                if (activeAutoTracks()[track]) items.push({
-                    label: "清除当前轨道的自动跟踪",
-                    fn: () => {
-                        delete state.autoTracking.tracks[track];
-                        if (state.autoTracking.external_tracks) delete state.autoTracking.external_tracks[track];
-                        refreshToolBtn();
-                        writeData();
-                        redraw();
-                    },
-                });
-                showBarMenu(e.clientX, e.clientY, items);
             };
             return btn;
         });
@@ -1321,7 +1307,7 @@ function wm_ensureViewer(node) {
                 const active = tid === state.trackId;
                 const selected = active || extraSelectedTracks.has(tid);
                 b.style.display = trackUnlocked.has(tid) ? "flex" : "none";
-                b.title = `轨道 ${tid}，Ctrl + 单击多选`;
+                b.setAttribute("aria-label", `轨道 ${tid}，Ctrl + 单击多选`);
                 b.style.color = color;
                 b._dot.style.display = selected ? "block" : "none";
                 b._dot.style.background = color;
@@ -1366,7 +1352,9 @@ function wm_ensureViewer(node) {
             const remap = obj => remapTidKeyed(obj, map);
             state.manualKeyframes = remap(state.manualKeyframes);
             state.emptyRanges = remap(state.emptyRanges);
+            state.hiddenTransitions = remap(state.hiddenTransitions);
             state.trackingAreas = remap(state.trackingAreas);
+            state.trackingPins = remap(state.trackingPins);
             if (state.autoTracking) {
                 state.autoTracking.tracks = remap(state.autoTracking.tracks || {});
                 if (state.autoTracking.external_tracks) state.autoTracking.external_tracks = remap(state.autoTracking.external_tracks);
@@ -1388,7 +1376,7 @@ function wm_ensureViewer(node) {
             if (toolBtn.getAttribute("aria-disabled") !== "true") toolBtn.style.backgroundColor = "#4a4a4e";
         };
         toolBtn.onmouseout = () => { toolBtn.style.backgroundColor = "#3a3a3c"; };
-        toolBtn.title = "标注工具：框选 / 曲线；点击打点自动生成弧线，可拖动方向手柄，点击首点闭合；当前关键帧可拖点调整";
+        toolBtn.setAttribute("aria-label", "标注工具：框选 / 曲线；点击打点自动生成弧线，可拖动方向手柄，点击首点闭合；当前关键帧可拖点调整");
         toolbar.insertBefore(toolBtn, trackBar);
         const refreshToolBtn = () => {
             const locked = isImportedCurveTrack();
@@ -1422,8 +1410,7 @@ function wm_ensureViewer(node) {
         editScopeBtn.type = "button";
         editScopeBtn.style.cssText = "flex:0 0 52px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-size:14px;border:none;border-radius:4px;background:#3a3a3c;color:#d8d8d8;cursor:pointer;";
         editScopeBtn.textContent = "帧";
-        editScopeBtn.title = "全局/帧：切换当前轨道的编辑范围";
-        editScopeBtn.setAttribute("aria-label", editScopeBtn.title);
+        editScopeBtn.setAttribute("aria-label", "全局/帧：切换当前轨道的编辑范围");
         editScopeBtn.setAttribute("aria-pressed", "false");
         const setGlobalEdit = enabled => {
             state.globalEdit = enabled;
@@ -1446,7 +1433,6 @@ function wm_ensureViewer(node) {
         toolbar.appendChild(right);
         const scrubSensitivity = document.createElement("label");
         scrubSensitivity.style.cssText = "display:flex;align-items:center;gap:5px;color:#bbb;font:12px sans-serif;white-space:nowrap;flex-shrink:0;";
-        scrubSensitivity.title = "右键灵敏度";
         scrubSensitivity.innerHTML = '<svg width="14" height="21" viewBox="0 0 17 25" fill="none" stroke="#fff" stroke-width="1.5" aria-hidden="true"><rect x="1" y="1" width="15" height="23" rx="7"/><path d="M8.5 1v9M1 10h15"/><path fill="#fff" stroke="none" d="M9.4 2.1A6 6 0 0 1 15 8v1H9.4z"/></svg>';
         const scrubFramesInput = document.createElement("input");
         scrubFramesInput.type = "text";
@@ -1466,7 +1452,6 @@ function wm_ensureViewer(node) {
         scrubFramesInput.value = "10";
         readSensitivity();
         container.addEventListener("pointerenter", readSensitivity);
-        scrubFramesInput.title = "输入数值可调节右键左右拖动的换帧速度";
         scrubFramesInput.classList.add("xzg-wmdet-number");
         scrubFramesInput.addEventListener("change", saveSensitivity);
         scrubFramesInput.addEventListener("keydown", e => e.stopPropagation());
@@ -1484,7 +1469,7 @@ function wm_ensureViewer(node) {
         // 加高 8px（20→28）、文字加大 4px（14→18，⏎ 符号随字号等比变大）
         runBtn.style.cssText = "height: 20px; min-width: 64px; padding: 0 8px; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 4px; background: #3a3a3c; color: #d8d8d8; font-size:14px; font-weight: 400; user-select: none; box-sizing: border-box; white-space: nowrap; flex-shrink: 0;";
         runBtn.innerHTML = '<span style="display:block;transform:translateY(-1px)">加载视频<span style="font-size:14px">⏎</span></span>';
-        runBtn.title = "执行当前节点（含上游），预览检测画面";
+        runBtn.setAttribute("aria-label", "执行当前节点（含上游），预览检测画面");
         runBtn.onmouseover = () => { runBtn.style.backgroundColor = "#4a4a4e"; };
         runBtn.onmouseout = () => { runBtn.style.backgroundColor = "#3a3a3c"; };
         // 加载视频：不清空已画标注（持久化方案——同视频重复执行保留标注）
@@ -1594,7 +1579,7 @@ function wm_ensureViewer(node) {
         const clearCurBtn = document.createElement("div");
         clearCurBtn.style.cssText = "width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 4px; color: #ccc; user-select: none; flex-shrink: 0;";
         clearCurBtn.innerHTML = '<svg width="14.4" height="14.4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"></path></svg>';
-        clearCurBtn.title = "清空所选轨道的内容：跟踪 + 关键帧 + 画框（轨道本身保留）";
+        clearCurBtn.setAttribute("aria-label", "清空所选轨道的内容：跟踪 + 关键帧 + 画框（轨道本身保留）");
         clearCurBtn.onmouseover = () => { clearCurBtn.style.backgroundColor = "#333"; };
         clearCurBtn.onmouseout = () => { clearCurBtn.style.backgroundColor = "transparent"; };
         clearCurBtn.onclick = (e) => {
@@ -1608,8 +1593,10 @@ function wm_ensureViewer(node) {
                 // 手工关键帧 + 留空区间（画框内容）
                 delete state.manualKeyframes[tid];
                 delete state.emptyRanges[tid];
+                delete state.hiddenTransitions[tid];
                 // 该轨道的跟踪区域草稿
                 if (state.trackingAreas) delete state.trackingAreas[tid];
+                delete state.trackingPins?.[tid];
                 if (state.curveDraft && state.curveDraft.tid === tid) state.curveDraft = null;
                 if (state.curveDrag && state.curveDrag.tid === tid) state.curveDrag = null;
                 if (state.rectDrag && state.rectDrag.tid === tid) state.rectDrag = null;
@@ -1622,7 +1609,7 @@ function wm_ensureViewer(node) {
         };
         clearBtn.style.cssText = "width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; cursor: pointer; border-radius: 4px; color: #ccc; font-size:14px; user-select: none; flex-shrink: 0;";
         clearBtn.innerHTML = '<svg width="16.8" height="16.8" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"></path></svg>';
-        clearBtn.title = "清空全部跟踪，保留空的 1 号轨道";
+        clearBtn.setAttribute("aria-label", "清空全部跟踪，保留空的 1 号轨道");
         clearBtn.onmouseover = () => {
             if (clearBtn.getAttribute("aria-disabled") !== "true") clearBtn.style.backgroundColor = "#333";
         };
@@ -1743,8 +1730,15 @@ function wm_ensureViewer(node) {
         const trackingDirections = document.createElement("div");
         trackingDirections.style.cssText = "display:flex;align-items:center;gap:calc(5px + var(--toolbar-spacing, 0px));";
         trackingDirections.classList.add("xzg-wmdet-tracking-group");
-        trackingDirections.append(...autoTrackBtns);
-        trackingGroup.append(divider, importMaskBtn, importAnchorsInput, trackingDirections, divider.cloneNode());
+        const convertTrackBtn = mkTrackingBtn("转关键帧", "将所选轨道的有效跟踪结果逐帧转为关键帧，失效帧自然补间，清除跟踪数据和跟踪点。可撤销");
+        Object.assign(convertTrackBtn.style, {height: "34px", padding: "0 6px", whiteSpace: "nowrap"});
+        convertTrackBtn.onclick = e => {
+            e.stopPropagation();
+            if (convertTrackBtn.getAttribute("aria-disabled") !== "true") convertTrackingToKeys();
+        };
+        trackingDirections.append(...autoTrackBtns, convertTrackBtn);
+        // 导入遮罩 + 锚点数 与右侧三个跟踪按钮之间加一条竖向分割线，区分「导入」和「跟踪」两块
+        trackingGroup.append(divider, importMaskBtn, importAnchorsInput, divider.cloneNode(), trackingDirections, divider.cloneNode());
         trackBar.appendChild(trackingGroup);
         remainingTracking.style.cssText = "display:flex;align-items:center;gap:calc(4px + var(--toolbar-spacing, 0px));";
         remainingTracking.classList.add("xzg-wmdet-tracking-group");
@@ -1773,7 +1767,6 @@ function wm_ensureViewer(node) {
         const updateFullscreenButton = (expanded) => {
             const label = expanded ? "退出全屏" : "全屏编辑";
             const arrows = expanded ? "M6 16l5-4m-4 0h4v4m7-8l-5 4m0-4v4h4" : "M13 11l5-4m-4 0h4v4m-7 2l-5 4m0-4v4h4";
-            fullscreenBtn.title = label;
             fullscreenBtn.setAttribute("aria-label", label);
             fullscreenBtn.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;margin:auto;filter:drop-shadow(0 0 3px #e6a418)"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="${arrows}"/></svg>`;
         };
@@ -1789,8 +1782,7 @@ function wm_ensureViewer(node) {
         playbackBtn.style.cssText = "width:32px;height:32px;flex:0 0 32px;border:1px solid #666;border-radius:50%;padding:0;display:grid;place-items:center;background:#3a3a3c;color:#fff;cursor:pointer;";
         const refreshPlaybackButton = () => {
             const playing = playbackRequest !== null;
-            playbackBtn.title = playing ? "暂停" : "播放";
-            playbackBtn.setAttribute("aria-label", playbackBtn.title);
+            playbackBtn.setAttribute("aria-label", playing ? "暂停" : "播放");
             playbackBtn.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${playing ? "M6 4h4v16H6z M14 4h4v16h-4z" : "M8 3l14 9-14 9z"}"/></svg>`;
         };
         playbackBtn.onclick = e => {
@@ -1800,7 +1792,7 @@ function wm_ensureViewer(node) {
         };
         for (const button of [
             runBtn, toolBtn, editScopeBtn, ...trackBtns, addTrackBtn, soloBtn, fillEdgesBtn,
-            importMaskBtn, ...autoTrackBtns, undoBtn, redoBtn, clearCurBtn, clearBtn,
+            importMaskBtn, ...autoTrackBtns, convertTrackBtn, undoBtn, redoBtn, clearCurBtn, clearBtn,
             historyBtn, fullscreenBtn, playbackBtn, resetViewBtn,
         ]) {
             button.classList.add("xzg-wmdet-transparent-button");
@@ -1988,14 +1980,23 @@ function wm_ensureViewer(node) {
             if (trackId === null) {
                 // 已经正好是 100 帧窗口时不再重复给这一项，避免点了没反应的假菜单
                 if (state.frames.length > 100 && state.viewSpan !== 100) {
-                    items.push({label: "显示当前 100 帧（放大时间轴）", color: "#FFD700", fn: () => zoomTimeline(100)});
+                    items.push({label: "显示当前 100 帧（放大时间轴）", color: "#43b860", fn: () => zoomTimeline(100)});
                 }
                 if (state.viewSpan) {
-                    items.push({label: "恢复播放条全帧", color: "#FFD700", fn: () => zoomTimeline(0)});
+                    items.push({label: "恢复播放条全帧", color: "#fff", fn: () => zoomTimeline(0)});
                 }
                 if (!items.length) return;
                 showBarMenu(e.clientX, e.clientY, items);
                 return;
+            }
+            // 同一对关键帧之间的实线、虚线共用区间菜单。
+            if (state.frames.length) {
+                const dashed = findTransitionInterval(trackId, frame);
+                if (dashed) {
+                    const items = dashedSegmentMenuItems(trackId, dashed[0], dashed[1]);
+                    if (items.length) showBarMenu(e.clientX, e.clientY, items);
+                    return;
+                }
             }
             const keys = state.manualKeyframes[trackId] || {};
             const anchors = Object.keys(keys).map(Number)
@@ -2014,29 +2015,16 @@ function wm_ensureViewer(node) {
                 // 只对中间段生效：两端关键帧各自保留内容，中间帧既无关键帧也无插值
                 if (!state.fillEdges && !emptyHit.length && left !== undefined && right !== undefined && right - left > 1) {
                     items.push({
-                        label: "清空这一段遮罩内容（留空）",
+                        label: "删除区间遮罩",
                         color: "#ff6961",
                         fn: () => {
-                            if (trackingRequest || state.manualKeyframes[trackId] !== keys) return;
+                            if (state.fillEdges || trackingRequest || state.manualKeyframes[trackId] !== keys) return;
                             if (!keys[left]?.length || !keys[right]?.length) return;
                             // 1) 删掉中间的手工关键帧
                             for (const key of Object.keys(keys).map(Number)) {
                                 if (key > left && key < right && keys[key]?.length) delete keys[key];
                             }
-                            // 2) 删掉中间的自动跟踪帧
-                            const tracks = activeAutoTracks();
-                            const tracked = tracks[trackId];
-                            if (tracked) {
-                                const first = state.sampleIdx[left] ?? left;
-                                const last = state.sampleIdx[right] ?? right;
-                                for (const key of Object.keys(tracked)) {
-                                    const index = Number(key);
-                                    if (index > first && index < last) delete tracked[key];
-                                }
-                                if (!Object.keys(tracked).length) delete tracks[trackId];
-                            }
-                            // 3) 记录留空区间：前端不插值，后端这些帧不生成遮罩
-                            setEmptyRanges(trackId, [...(state.emptyRanges[trackId] || []), [left + 1, right - 1]]);
+                            deleteIntervalMasks(trackId, left, right);
                             writeData();
                             refreshTrackBtns();
                             redraw();
@@ -2052,15 +2040,7 @@ function wm_ensureViewer(node) {
                         fn: () => {
                             const tracks = activeAutoTracks();
                             if (trackingRequest || tracks[trackId] !== frames || state.manualKeyframes[trackId] !== keys) return;
-                            if (state.fillEdges && (left === undefined || right === undefined)) {
-                                const boundary = left === undefined ? 0 : state.frames.length - 1;
-                                const nearest = keys[left ?? right];
-                                if (!keys[boundary]?.length && nearest?.length) {
-                                    keys[boundary] = structuredClone(nearest);
-                                }
-                            }
-                            for (const key of trackedKeys) delete frames[key];
-                            if (!Object.keys(frames).length) delete tracks[trackId];
+                            clearIntervalTracking(trackId, left ?? -Infinity, right ?? Infinity);
                             writeData();
                             redraw();
                         },
@@ -2255,7 +2235,35 @@ function wm_ensureViewer(node) {
         };
         const nodeHandleReach = (node, scale, tangent) => 10 * scale +
             (node.roundness === undefined ? Math.min(26 * scale, tangent) : 52 * scale * node.roundness);
+        const currentPins = () => state.pinDrag?.points ??
+            state.trackingPins?.[state.trackId]?.[state.frameIdx]?.points ?? [];
+        const trackHasPins = () => {
+            if (currentPins().length) return true;
+            const frames = state.trackingPins?.[state.trackId];
+            for (const frame in frames) {
+                if (frames[frame]?.points?.length) return true;
+            }
+            return false;
+        };
+        const isNaturalTransitionFrame = (frameIdx = state.frameIdx) => {
+            const {trackId} = state;
+            const interval = findTransitionInterval(trackId, frameIdx);
+            if (!interval) return false;
+            const [left, right] = interval;
+            if (state.hiddenTransitions?.[trackId]?.some(([a, b]) => a === left && b === right)) return false;
+            const auto = state.autoTracking;
+            const regions = auto?.video_id === state.srcKey ? auto?.tracks?.[trackId] : null;
+            return !hasTrackedFrameBetween(regions, left, right);
+        };
+        let activePinHint = null;
+        const hidePinHint = () => {
+            activePinHint?.element.remove();
+            activePinHint = null;
+        };
         const drawActiveOverlay = () => {
+            if (activePinHint && (activePinHint.trackId !== state.trackId ||
+                activePinHint.frameIdx !== state.frameIdx || activePinHint.srcKey !== state.srcKey ||
+                !state.image || state.drawing || state.curveDraft || trackHasPins())) hidePinHint();
             if (!state.image) { clearBrushOverlay(); return; }
             const region = state.shapeSelected ? visibleTrackRegions(state.trackId, editFrame())[0] : null;
             const curve = state.curveDraft || region?.curve;
@@ -2425,6 +2433,33 @@ function wm_ensureViewer(node) {
                     bctx.fillRect(px-half, py-half, side, side);
                     bctx.strokeRect(px-half, py-half, side, side);
                 }
+                bctx.lineWidth = 1;
+            }
+            const showPins = hasTracks && !state.curveDraft && !isNaturalTransitionFrame();
+            if (showPins && !state.drawing && (activePinHint || (!trackingPinHintShown && !trackHasPins()))) {
+                const hintRect = rect || (() => {
+                    const r = visibleTrackRegions(state.trackId, state.frameIdx)[0];
+                    return (r && !r.poly && !r.curve) ? r : null;
+                })();
+                if (hintRect) {
+                    if (!trackingPinHintShown) {
+                        trackingPinHintShown = true;
+                        // 提示独立于画布，到时直接移除，全屏静止时也无需等待重绘。
+                        const element = document.createElement("span");
+                        element.textContent = "Shift+左键增加跟踪点";
+                        element.style.cssText = "position:absolute;z-index:3;pointer-events:none;white-space:nowrap;font:14px/1 sans-serif;padding:3px 5px;background:rgba(16,20,25,.84);color:#ffd700;";
+                        canvasWrapper.appendChild(element);
+                        activePinHint = {element, trackId: state.trackId, frameIdx: state.frameIdx, srcKey: state.srcKey};
+                        setTimeout(hidePinHint, 4000);
+                    }
+                    const {element} = activePinHint;
+                    const right = (cr.left - or.left + hintRect.x2 * cr.width) * brushOverlay.clientWidth / or.width;
+                    const top = (cr.top - or.top + hintRect.y1 * cr.height) * brushOverlay.clientHeight / or.height;
+                    element.style.left = `${Math.max(2, right - element.offsetWidth)}px`;
+                    element.style.top = `${Math.max(2, top - element.offsetHeight - 3)}px`;
+                } else {
+                    hidePinHint();
+                }
             }
             if (hasRect) {
                 // 方框实时预览：跟随鼠标、不钳制（黑边内也显示）；松手提交时才钳制到视频外边缘
@@ -2438,6 +2473,17 @@ function wm_ensureViewer(node) {
                 bctx.strokeRect(cr.left - or.left + rx1 * cr.width, cr.top - or.top + ry1 * cr.height,
                     (rx2 - rx1) * cr.width, (ry2 - ry1) * cr.height);
                 bctx.setLineDash([]);
+            }
+            if (showPins) {
+                const pinScale = canvas.clientWidth ? cr.width / canvas.clientWidth : lineScale;
+                const arm = 7.5 * pinScale;
+                const thickness = 1.5 * pinScale;
+                for (const [x, y, quality] of currentPins()) {
+                    bctx.fillStyle = quality === 0 ? "#ff5252" : "#41ef86";
+                    const px = cr.left - or.left + x * cr.width, py = cr.top - or.top + y * cr.height;
+                    bctx.fillRect(px - arm, py - thickness / 2, arm * 2, thickness);
+                    bctx.fillRect(px - thickness / 2, py - arm, thickness, arm * 2);
+                }
             }
         };
 
@@ -2546,6 +2592,7 @@ function wm_ensureViewer(node) {
             // 允许遮罩为空时的留空区间：{tid: [[起帧, 止帧]]}（显示帧号，含两端）
             // 关键帧之间存在但被右键清空的帧，前端不插值、后端也不生成遮罩
             emptyRanges: {},
+            hiddenTransitions: {},
             globalEdit: false,
             autoTracking: {tracks: {}},
             fillEdges: true,
@@ -3117,7 +3164,7 @@ function wm_ensureViewer(node) {
             return !!auto?.external_tracks?.[tid] && (!state.srcKey || auto.video_id === state.srcKey);
         };
         // 留空区间：允许遮罩为空时，右键清空两关键帧之间后记录的「无遮罩帧段」
-        const inEmptyRange = (tid, frame) => (state.emptyRanges?.[tid] || [])
+        const inEmptyRange = (tid, frame) => !state.fillEdges && (state.emptyRanges?.[tid] || [])
             .some(range => Array.isArray(range) && frame >= range[0] && frame <= range[1]);
         // 规范化：裁到有效帧范围、按关键帧切分（关键帧本身永不留空）、合并相邻/重叠段
         const normalizeEmptyRanges = (tid, ranges) => {
@@ -3152,42 +3199,158 @@ function wm_ensureViewer(node) {
             return merged;
         };
         const setEmptyRanges = (tid, ranges) => {
-            const normalized = normalizeEmptyRanges(tid, ranges);
+            const normalized = state.fillEdges ? [] : normalizeEmptyRanges(tid, ranges);
             if (normalized.length) state.emptyRanges[tid] = normalized;
             else delete state.emptyRanges[tid];
             return normalized;
         };
-        // 删除某一帧的关键帧。允许遮罩为空时，这一帧同时登记成留空帧：
-        // 否则它会被前后关键帧插值（或首尾补齐）重新画出来，看起来像「删了还残留一个画框」。
-        // 相邻的两段留空会因此合并成一段，黑条连续延伸到两侧关键帧。
+        const canRemoveKeyframe = (tid, frame) => {
+            const keys = state.manualKeyframes[tid];
+            if (!keys?.[frame]?.length) return false;
+            if (!state.fillEdges || Object.keys(keys).some(f => Number(f) !== frame && keys[f]?.length)) return true;
+            return Object.values(activeAutoTracks()[tid] || {}).some(Boolean);
+        };
+        // 删除关键帧后由跟踪或相邻关键帧接管，只有区间删除才登记留空。
         const removeManualKeyframe = (tid, frame) => {
-            const kfs = state.manualKeyframes[tid];
-            if (!kfs || !kfs[frame]?.length) return false;
-            delete kfs[frame];
-            if (!state.fillEdges) {
-                setEmptyRanges(tid, [...(state.emptyRanges[tid] || []), [frame, frame]]);
-            } else {
-                setEmptyRanges(tid, state.emptyRanges[tid] || []);
-            }
+            if (!canRemoveKeyframe(tid, frame)) return false;
+            delete state.manualKeyframes[tid][frame];
             return true;
+        };
+        // 自然过渡（虚线）段判定：该帧无关键帧、无有效跟踪（失败占位帧不算数据）、不在留空区，
+        // 且夹在两颗可插值的手工关键帧之间。时间轴绘制与右键判定共用这一套规则。
+        const findTransitionInterval = (tid, frame) => {
+            const kfs = state.manualKeyframes?.[tid] || {};
+            if (kfs[frame]?.length || inEmptyRange(tid, frame)) return null;
+            const auto = state.autoTracking;
+            const tracked = auto?.video_id === state.srcKey
+                ? auto?.tracks?.[tid]?.[state.sampleIdx?.[frame] ?? frame] : null;
+            const authored = Object.keys(kfs).map(Number)
+                .filter(f => Number.isInteger(f) && f >= 0 && f < state.frames.length && kfs[f]?.length)
+                .sort((a, b) => a - b);
+            const leftKf = authored.findLast(k => k < frame);
+            const rightKf = authored.find(k => k > frame);
+            if (!Number.isInteger(leftKf) || !Number.isInteger(rightKf)) return null;
+            const a = kfs[leftKf][0], b = kfs[rightKf][0];
+            const canInterpolate = state.fillEdges || (!a.poly && !b.poly) ||
+                (a.curve && a.curve.length === b.curve?.length) ||
+                (a.poly?.length >= 3 && a.poly.length === b.poly?.length);
+            return canInterpolate || tracked ? [leftKf, rightKf] : null;
+        };
+        // 跟踪框按视频原帧编号保存，跟踪点按预览帧编号保存。
+        const hasTrackedFrameBetween = (regions, left, right) => {
+            if (!regions) return false;
+            const first = state.sampleIdx?.[left] ?? left;
+            const last = state.sampleIdx?.[right] ?? right;
+            for (let i = first + 1; i < last; i++) {
+                if (regions[i] && regions[i].tracking_reliable !== false) return true;
+            }
+            return false;
+        };
+        const clearIntervalTracking = (tid, left, right, includeManualPins = false) => {
+            const tracks = activeAutoTracks();
+            const regions = tracks[tid];
+            const first = state.sampleIdx?.[left] ?? left;
+            const last = state.sampleIdx?.[right] ?? right;
+            for (const index of Object.keys(regions || {})) {
+                if (index > first && index < last) delete regions[index];
+            }
+            if (regions && !Object.keys(regions).length) delete tracks[tid];
+            const pins = state.trackingPins?.[tid];
+            for (const frame of Object.keys(pins || {})) {
+                if (frame > left && frame < right && (includeManualPins || !pins[frame]?.manual)) delete pins[frame];
+            }
+        };
+        const removeNaturalTransition = (tid, left, right) => {
+            clearIntervalTracking(tid, left, right, true);
+            const pairs = state.hiddenTransitions[tid] || [];
+            if (!pairs.some(([a, b]) => a === left && b === right)) {
+                state.hiddenTransitions[tid] = [...pairs, [left, right]];
+            }
+        };
+        const deleteIntervalMasks = (tid, left, right) => {
+            removeNaturalTransition(tid, left, right);
+            setEmptyRanges(tid, [...(state.emptyRanges[tid] || []), [left + 1, right - 1]]);
+        };
+        // 清除跟踪后恢复关键帧插值，旧工作流的静止区间仍可恢复过渡。
+        const dashedSegmentMenuItems = (tid, leftKf, rightKf) => {
+            const hidden = state.hiddenTransitions[tid] || [];
+            const matches = ([a, b]) => a === leftKf && b === rightKf;
+            const hasData = hasTrackedFrameBetween(activeAutoTracks()[tid], leftKf, rightKf);
+            const restore = hidden.some(matches) && !hasData;
+            const keys = state.manualKeyframes[tid];
+            const canEdit = () => !trackingRequest && state.manualKeyframes[tid] === keys &&
+                keys[leftKf]?.length && keys[rightKf]?.length;
+            const items = [];
+            items.push({
+                label: hasData ? "删除跟踪数据" : restore ? "增加自然过渡" : "删除自然过渡",
+                fn: () => {
+                    if (!canEdit()) return;
+                    if (hasData || restore) {
+                        if (hasData) clearIntervalTracking(tid, leftKf, rightKf);
+                        state.hiddenTransitions[tid] = hidden.filter(p => !matches(p));
+                    } else {
+                        removeNaturalTransition(tid, leftKf, rightKf);
+                    }
+                    writeData();
+                    redraw();
+                },
+            });
+            if (state.fillEdges === false) {
+                items.push({
+                    label: "删除区间遮罩",
+                    color: "#ff6961",
+                    fn: () => {
+                        if (state.fillEdges || !canEdit()) return;
+                        deleteIntervalMasks(tid, leftKf, rightKf);
+                        writeData();
+                        refreshTrackBtns();
+                        redraw();
+                    },
+                });
+            }
+            return items;
         };
         const visibleTrackRegions = (tid, frame) => {
             const kfs = state.manualKeyframes[tid] || {};
             if (kfs[frame]?.length) return kfs[frame];
+            if (inEmptyRange(tid, frame)) return [];
             const auto = state.autoTracking;
             const tracked = auto?.video_id === state.srcKey
                 ? auto?.tracks?.[tid]?.[state.sampleIdx?.[frame] ?? frame] : null;
-            if (tracked) return [tracked];
-            if (inEmptyRange(tid, frame)) return [];   // 留空区间：关键帧之间不再插值
+            // 跟踪失败占位帧：两侧都有手工关键帧时按自然过渡插值显示，否则保留占位框供红点修正
+            const failedBetweenKeys = () => {
+                if (!tracked || tracked.tracking_reliable !== false) return false;
+                const ks = Object.keys(kfs).map(Number).filter(k => kfs[k]?.length);
+                return ks.some(k => k < frame) && ks.some(k => k > frame);
+            };
+            if (tracked && !failedBetweenKeys()) return [tracked];
             const keys = Object.keys(kfs).map(Number)
                 .filter(k => Number.isInteger(k) && k >= 0 && k < state.frames.length && kfs[k]?.length)
                 .sort((a,b)=>a-b);
-            if (!keys.length) return [];
+            if (!keys.length) {
+                const regions = auto?.video_id === state.srcKey && auto?.tracks?.[tid];
+                if (!state.fillEdges || !regions) return [];
+                const actual = state.sampleIdx?.[frame] ?? frame;
+                let nearest, distance = Infinity;
+                for (const index of Object.keys(regions)) {
+                    const delta = Math.abs(Number(index) - actual);
+                    if (regions[index] && delta < distance) {
+                        nearest = regions[index];
+                        distance = delta;
+                    }
+                }
+                return nearest ? [nearest] : [];
+            }
             const before = keys.filter(k => k < frame).at(-1);
             const after = keys.find(k => k > frame);
             if (before === undefined || after === undefined) {
-                return state.fillEdges && !(auto?.video_id === state.srcKey && auto?.external_tracks?.[tid])
+                return state.fillEdges
                     ? kfs[before ?? after] : [];
+            }
+            const regions = auto?.video_id === state.srcKey ? auto?.tracks?.[tid] : null;
+            if (hasTrackedFrameBetween(regions, before, after) ||
+                state.hiddenTransitions?.[tid]?.some(([left, right]) => left === before && right === after)) {
+                return kfs[before];
             }
             const a = kfs[before][0], b = kfs[after][0], t = (frame-before)/(after-before);
             const mix = (x,y) => x+(y-x)*t;
@@ -3228,6 +3391,43 @@ function wm_ensureViewer(node) {
             kfs[frame] = regions;
             if (state.globalEdit) state.globalEditPreview = {keys: kfs, frame};
             return regions[0];
+        };
+        const convertTrackingToKeys = () => {
+            stopPlay();
+            clearGlobalEditPreview();
+            const tracks = activeAutoTracks();
+            let added = 0, converted = 0;
+            for (const tid of [state.trackId, ...extraSelectedTracks]) {
+                const regions = tracks[tid];
+                if (!regions || !Object.keys(regions).length) continue;
+                const keys = {...state.manualKeyframes[tid]};
+                for (let frame = 0; frame < state.frames.length; frame++) {
+                    const region = regions[state.sampleIdx?.[frame] ?? frame];
+                    if (!region || region.tracking_reliable === false || keys[frame]?.length || inEmptyRange(tid, frame)) continue;
+                    const key = structuredClone(region);
+                    delete key.tracking_reliable;
+                    if (key.poly && !key.curve) {
+                        key.curve = key.poly.map(([x,y]) => ({x,y,in:{x,y},out:{x,y},auto:false}));
+                    }
+                    keys[frame] = [key];
+                    added++;
+                }
+                if (!Object.values(keys).some(list => list?.length)) continue;
+                state.manualKeyframes[tid] = keys;
+                delete tracks[tid];
+                delete state.autoTracking.external_tracks?.[tid];
+                delete state.trackingPins[tid];
+                delete state.trackingAreas[tid];
+                delete state.hiddenTransitions[tid];
+                converted++;
+            }
+            if (!converted) return trackingNotice("没有可转换的有效跟踪结果", "warn");
+            trackingPinHintShown = true;
+            hidePinHint();
+            writeData();
+            refreshTrackBtns();
+            redraw();
+            trackingNotice(`已转换 ${converted} 条轨道，新增 ${added} 个关键帧，可撤销`);
         };
         const drawRegionBox = (r, color, fill, label) => {
             const L = calcLayout();
@@ -3389,32 +3589,104 @@ function wm_ensureViewer(node) {
                 for (let frame = Math.ceil(win.start / step) * step; frame <= win.end; frame += step) {
                     const major = frame % (5 * step) === 0;
                     const height = major ? 7 : 4;
+                    const tickColor = state.viewSpan === 100 ? "#43b860" : (major ? "#aaa" : "#777");
                     const tick = document.createElement("div");
-                    tick.style.cssText = `position:absolute;left:${posX(frame)}px;top:${barTop - height - 3}px;width:1px;height:${height}px;background:${major ? "#aaa" : "#777"};pointer-events:none;`;
+                    tick.style.cssText = `position:absolute;left:${posX(frame)}px;top:${barTop - height - 3}px;width:1px;height:${height}px;background:${tickColor};pointer-events:none;`;
                     frag.appendChild(tick);
                 }
             }
             const tracks = activeAutoTracks();
-            const drawTrackingSegments = (tid, top, color) => {
-                const tracked = tracks[tid];
-                if (!tracked) return;
+            const drawTrackingSegments = (tid, top, color, external) => {
+                const tracked = tracks[tid] || {};
                 const keys = kfsAll[tid] || {};
-                const usesTracking = frame => frame >= 0 && frame < nf &&
-                    !keys[frame]?.length && !!tracked[state.sampleIdx?.[frame] ?? frame];
-                let start = null;
-                for (let frame = 0; frame <= nf; frame++) {
-                    const joinsTracking = keys[frame]?.length && usesTracking(frame + 1) &&
-                        (frame === 0 || usesTracking(frame - 1));
-                    if (usesTracking(frame) || joinsTracking) {
-                        start ??= frame;
-                    } else if (start !== null) {
-                        const x = posX(Math.max(0, start - .5));
-                        const end = posX(Math.min(nf - 1, frame - .5));
-                        const segment = document.createElement("div");
-                        segment.style.cssText = `position:absolute;left:${x}px;top:${top}px;width:${Math.max(1, end-x)}px;height:2px;background:${color};pointer-events:none;`;
-                        frag.appendChild(segment);
-                        start = null;
+                const regionAt = frame => tracked[state.sampleIdx?.[frame] ?? frame];
+                const hasTracking = frame => frame >= 0 && frame < nf &&
+                    !!regionAt(frame) && regionAt(frame).tracking_reliable !== false;
+                // 仅检查关键帧之间能否插值，避免每次播放都生成整段曲线。
+                const authored = Object.keys(keys).map(Number)
+                    .filter(f => f >= 0 && f < nf && keys[f]?.length).sort((a,b) => a-b);
+                const dash = `repeating-linear-gradient(to right, ${color} 0 4px, transparent 4px 7px)`;
+                // 连续关键帧之间没有中间帧，按连续区间补画虚线。
+                for (let i = 0; i < authored.length; i++) {
+                    const first = authored[i];
+                    if (hasTracking(first)) continue;
+                    while (authored[i + 1] === authored[i] + 1 && !hasTracking(authored[i + 1])) i++;
+                    const left = Math.max(first, win.start), right = Math.min(authored[i], win.end);
+                    if (right <= left) continue;
+                    const line = document.createElement("div");
+                    line.style.cssText = `position:absolute;left:${posX(left)}px;top:${top}px;width:${posX(right)-posX(left)}px;height:2px;background:${dash};pointer-events:none;`;
+                    frag.appendChild(line);
+                }
+                let next = 0;
+                let intervalTracked = false;
+                const blanks = state.fillEdges ? [] : state.emptyRanges?.[tid] || [];
+                const segmentColor = frame => {
+                    if (blanks.some(([a, b]) => frame >= a && frame <= b)) return null;
+                    // 手工关键帧可作为任一方向的跟踪端点，不要求两侧都有数据。
+                    if (hasTracking(frame) || (keys[frame]?.length &&
+                        (hasTracking(frame - 1) || hasTracking(frame + 1)))) return color;
+                    // 跟踪失败帧（tracking_reliable=false）只是占位、不算有效数据：
+                    // 两侧都有可插值的关键帧时，按虚线自然过渡处理（与后端插值一致）
+                    const region = regionAt(frame);
+                    if (keys[frame]?.length || (region && region.tracking_reliable !== false)) {
+                        return external ? color + "55" : null;
                     }
+                    if (authored.length < 2) return external && region ? color + "55" : null;
+                    if (next < authored.length && authored[next] < frame) {
+                        while (next < authored.length && authored[next] < frame) next++;
+                        intervalTracked = next < authored.length &&
+                            hasTrackedFrameBetween(tracked, authored[next - 1], authored[next]);
+                    }
+                    if (intervalTracked) return null;
+                    const a = keys[authored[next - 1]]?.[0], b = keys[authored[next]]?.[0];
+                    if (!a || !b) return external && region ? color + "55" : null;
+                    if (state.hiddenTransitions?.[tid]?.some(([left, right]) =>
+                        left === authored[next - 1] && right === authored[next])) return null;
+                    const canInterpolate = state.fillEdges || (!a.poly && !b.poly) ||
+                        (a.curve && a.curve.length === b.curve?.length) ||
+                        (a.poly?.length >= 3 && a.poly.length === b.poly?.length);
+                    return canInterpolate ? dash : null;
+                };
+                let start = win.start, paint = null;
+                for (let frame = win.start; frame <= win.end + 1; frame++) {
+                    const nextPaint = frame > win.end ? null : segmentColor(frame);
+                    if (paint === nextPaint) continue;
+                    if (paint) {
+                        // frame 是段后的第一帧。首尾对齐帧中心，单帧用居中的小点。
+                        const interpolated = paint.startsWith("repeating-linear-gradient");
+                        const first = posX(interpolated && keys[start - 1]?.length && start > win.start ? start - 1 : start);
+                        const last = posX(interpolated && keys[frame]?.length && frame <= win.end ? frame : frame - 1);
+                        const width = Math.max(2, last - first);
+                        const x = (first + last - width) / 2;
+                        const segment = document.createElement("div");
+                        if (!interpolated) {
+                            segment.style.cssText = `position:absolute;left:${x}px;top:${top}px;width:${width}px;height:2px;background:${paint};pointer-events:none;`;
+                            frag.appendChild(segment);
+                        } else {
+                            segment.style.cssText = `position:absolute;left:0;top:4px;width:100%;height:2px;background:${paint};pointer-events:none;`;
+                            // 虚线只有 2px 高，直接右键很难命中：外套一层 10px 高的透明点击区，
+                            const hitWrap = document.createElement("div");
+                            hitWrap.style.cssText = `position:absolute;left:${x}px;top:${top - 4}px;width:${width}px;height:10px;pointer-events:none;`;
+                            hitWrap.appendChild(segment);
+                            frag.appendChild(hitWrap);
+                            // 虚线段内部不含关键帧和有效跟踪帧，两端关键帧取段外最近的两颗
+                            const leftKf = authored.findLast(k => k < start);
+                            const rightKf = authored.find(k => k >= frame);
+                            if (Number.isInteger(leftKf) && Number.isInteger(rightKf) && rightKf - leftKf > 1) {
+                                hitWrap.style.pointerEvents = "auto";
+                                hitWrap.style.cursor = "context-menu";
+                                hitWrap.title = "自然过渡段";
+                                hitWrap.addEventListener("contextmenu", e => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const items = dashedSegmentMenuItems(tid, leftKf, rightKf);
+                                    if (items.length) showBarMenu(e.clientX, e.clientY, items);
+                                });
+                            }
+                        }
+                    }
+                    paint = nextPaint;
+                    start = frame;
                 }
             };
             // 每个已建立的颜色分类占用独立播放条，关键帧不会挤在同一行。
@@ -3423,12 +3695,14 @@ function wm_ensureViewer(node) {
                 const trackColor = TRACK_COLORS[(tid - 1) % TRACK_COLORS.length];
                 const laneY = playbackRowHeight + 1 + lane * laneHeight;
                 const laneBar = document.createElement("div");
-                laneBar.style.cssText = `position:absolute;left:${posX(win.start)}px;top:${laneY + 8}px;width:${Math.max(4, posX(win.end) - posX(win.start))}px;height:2px;border-radius:1px;background:${tid === state.trackId ? trackColor : trackColor + "55"};pointer-events:none;`;
+                const external = isImportedCurveTrack(tid);
+                const baseColor = external && !state.fillEdges ? "#000000" : trackColor + "55";
+                laneBar.style.cssText = `position:absolute;left:${posX(win.start)}px;top:${laneY + 8}px;width:${Math.max(4, posX(win.end) - posX(win.start))}px;height:2px;border-radius:1px;background:${baseColor};pointer-events:none;`;
                 frag.appendChild(laneBar);
-                drawTrackingSegments(tid, laneY + 8, trackColor);
+                drawTrackingSegments(tid, laneY + 8, trackColor, external);
                 // 留空区间画成黑色：这些帧没有遮罩（关键帧之间被清空）。
                 // 画在跟踪段之后，保证黑色压住任何残留的绿色跟踪段。
-                for (const range of (state.emptyRanges[tid] || [])) {
+                for (const range of (state.fillEdges ? [] : state.emptyRanges[tid] || [])) {
                     // 只有紧贴关键帧的一端才向外扩一整帧顶到三角形；
                     // 悬空的一端（例如删掉关键帧留下的单帧空档）按半帧收在帧格内，不被撑大三倍
                     const hasLeftKey = !!kfs[range[0] - 1]?.length;
@@ -3453,6 +3727,7 @@ function wm_ensureViewer(node) {
                     hit.addEventListener("contextmenu", e => {
                         e.preventDefault();
                         e.stopPropagation();
+                        if (!canRemoveKeyframe(tid, fr)) return;
                         showBarMenu(e.clientX, e.clientY, [{
                             label: "删除关键帧",
                             color: "#ff6961",
@@ -3516,8 +3791,11 @@ function wm_ensureViewer(node) {
             state.excludeRegions = [];
             state.manualKeyframes = {};
             state.emptyRanges = {};
+            state.hiddenTransitions = {};
             state.autoTracking = {tracks: {}};
             state.trackingAreas = {};
+            state.trackingPins = {};
+            state.pinDrag = null;
             state.trackingAreaDraft = null;
             state.drawing = state.curveDraft = state.curveDrag = state.rectDrag = null;
             state.trackId = 1;
@@ -3530,6 +3808,7 @@ function wm_ensureViewer(node) {
             if (!nf) return;
             if (state.globalEditPreview) clearGlobalEditPreview();
             state.trackingAreaDraft = null;
+            state.pinDrag = null;
             // 0..N-1 索引语义：v=0 首帧，v=N-1 末帧（12 帧显示 0-11）
             i = Math.max(0, Math.min(nf - 1, i));
             // 时间轴放大时跳到窗口外的帧，窗口自动平移过去，播放头始终可见
@@ -3562,6 +3841,8 @@ function wm_ensureViewer(node) {
         };
         const cornerCursor=curveToggleCursor(false), smoothCursor=curveToggleCursor(true);
         let curveHoverPointer=null, curveAltDown=false;
+        // Shift 键实时状态：按住时改成十字光标，方便精确落点（Shift+左键加跟踪点）
+        let shiftAddDown=false;
         const rectDragTarget = (r, p, cr, hitRadius = CONTROL_HIT_RADIUS) => {
             if (!r || r.poly) return null;
             const radius = hitRadius * controlScreenScale();
@@ -3614,6 +3895,52 @@ function wm_ensureViewer(node) {
                 return Math.hypot(px-t*dx,py-t*dy) >= margin;
             });
         };
+        const pinPosition = e => {
+            const {x, y} = toImg(e), {imgW, imgH} = calcLayout();
+            return [x / imgW, y / imgH, 2];
+        };
+        const savePins = points => {
+            const tracks = state.trackingPins ||= {};
+            const frames = tracks[state.trackId] ||= {};
+            if (points.length) frames[state.frameIdx] = {manual: true, points};
+            else delete frames[state.frameIdx];
+            writeData();
+            redraw();
+        };
+        const beginPinEdit = e => {
+            if (!state.image || state.mode !== "manual" || state.curveDraft || state.trackingAreaDraft ||
+                (e.button !== 0 && !(e.button === 2 && e.shiftKey))) return false;
+            const points = [...currentPins()];
+            if (!points.length && !e.shiftKey) return false;
+            if (isNaturalTransitionFrame()) return false;
+            const p = pinPosition(e), cr = canvas.getBoundingClientRect();
+            let closest = 9 * controlScreenScale(), index = -1;
+            points.forEach(([x, y], i) => {
+                const distance = Math.hypot((x - p[0]) * cr.width, (y - p[1]) * cr.height);
+                if (distance < closest) { closest = distance; index = i; }
+            });
+            if (index < 0 && (!e.shiftKey || e.button !== 0 || p.slice(0, 2).some(v => v < 0 || v > 1) ||
+                !visibleTrackRegions(state.trackId, state.frameIdx)[0])) return false;
+            stopPlay();
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.button === 2) {
+                suppressPreviewContextMenuUntil = Date.now() + 800;
+                points.splice(index, 1);
+                savePins(points);
+                return true;
+            }
+            const adding = index < 0;
+            if (adding && points.length >= 32) {
+                trackingNotice("每帧最多添加 32 个跟踪点", "warn");
+                return true;
+            }
+            if (adding) index = points.push(p) - 1;
+            state.pinDrag = {points, index, adding, pointerId: e.pointerId, start: e};
+            try { canvasWrapper.setPointerCapture(e.pointerId); } catch (_) {}
+            drawActiveOverlay();
+            return true;
+        };
         const updateCurveCursor = () => {
             let cursor='crosshair', title='';
             let hover = null;
@@ -3638,6 +3965,11 @@ function wm_ensureViewer(node) {
                     const {kind, i:index} = state.curveDrag;
                     hover = {kind:kind === "roundness" ? "handle" : kind, index};
                     cursor = "move";
+                } else if (shiftAddDown && !state.pinDrag && state.mode === 'manual' &&
+                    p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1 &&
+                    visibleTrackRegions(state.trackId, editFrame())[0]) {
+                    // 按住 Shift：十字光标，便于精确选择加跟踪点的位置（Shift+左键落点）
+                    cursor = "crosshair";
                 } else if (bounds?.keys.length) {
                     cursor = bounds.cursor;
                 } else if (anchor && curveAltDown && !state.curveDrag) {
@@ -3675,7 +4007,8 @@ function wm_ensureViewer(node) {
             }
         };
         canvasWrapper.addEventListener('pointerenter', e => {
-            curveHoverPointer={clientX:e.clientX,clientY:e.clientY}; curveAltDown=e.altKey; updateCurveCursor();
+            curveHoverPointer={clientX:e.clientX,clientY:e.clientY}; curveAltDown=e.altKey;
+            shiftAddDown=e.shiftKey; updateCurveCursor();
             state.curvePreviewPointer = curveHoverPointer;
             if (state.curveDraft) drawActiveOverlay();
         });
@@ -3684,9 +4017,11 @@ function wm_ensureViewer(node) {
             updateCurveCursor();
             if (state.curveDraft) drawActiveOverlay();
         });
-        window.addEventListener('keydown', e => { if(e.key==='Alt') { if (_panelHover) e.preventDefault(); curveAltDown=true; updateCurveCursor(); } });
-        window.addEventListener('keyup', e => { if(e.key==='Alt') { curveAltDown=false; updateCurveCursor(); } });
-        window.addEventListener('blur', () => { curveAltDown=false; updateCurveCursor(); });
+        window.addEventListener('keydown', e => { if(e.key==='Alt') { if (_panelHover) e.preventDefault(); curveAltDown=true; updateCurveCursor(); }
+            else if (e.key === 'Shift' && !shiftAddDown) { shiftAddDown = true; updateCurveCursor(); } });
+        window.addEventListener('keyup', e => { if(e.key==='Alt') { curveAltDown=false; updateCurveCursor(); }
+            else if (e.key === 'Shift') { shiftAddDown = false; updateCurveCursor(); } });
+        window.addEventListener('blur', () => { curveAltDown=false; shiftAddDown=false; updateCurveCursor(); });
         const finishCurveDraft = () => {
             const curve = state.curveDraft;
             if (!curve || curve.length < 3) return;
@@ -3697,6 +4032,10 @@ function wm_ensureViewer(node) {
             redraw();
         };
         canvasWrapper.addEventListener('pointerdown', (e) => {
+            if (beginPinEdit(e)) return;
+            beginMaskEdit(e);
+        });
+        function beginMaskEdit(e) {
             if (e.button === 2 && state.mode === 'manual' && state.curveDraft) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -3895,29 +4234,32 @@ function wm_ensureViewer(node) {
             }
             state.shapeSelected=true;
             state.drawing = { start: c, x1: c.x, y1: c.y, x2: c.x, y2: c.y };
-        });
+        }
 
         const updateDrawingRect = e => {
             const drawing = state.drawing;
             const {x, y} = toImg(e);
-            const {imgW, imgH} = calcLayout();
-            const {start} = drawing;
-            if (!e.shiftKey) {
-                Object.assign(drawing, {x1: start.x, y1: start.y, x2: x, y2: y});
-                return;
-            }
-            const x1 = Math.max(0, Math.min(imgW, start.x));
-            const y1 = Math.max(0, Math.min(imgH, start.y));
-            const sx = x < x1 ? -1 : 1;
-            const sy = y < y1 ? -1 : 1;
-            const side = Math.min(Math.max(Math.abs(x - x1), Math.abs(y - y1)),
-                sx < 0 ? x1 : imgW - x1, sy < 0 ? y1 : imgH - y1);
-            Object.assign(drawing, {x1, y1, x2: x1 + sx * side, y2: y1 + sy * side});
+            // 画框固定为自由矩形：不再用 Shift 锁定正方形
+            Object.assign(drawing, {x1: drawing.start.x, y1: drawing.start.y, x2: x, y2: y});
         };
 
         canvasWrapper.addEventListener('pointermove', (e) => {
+            if (state.pinDrag && state.pinDrag.pointerId === e.pointerId) {
+                const drag = state.pinDrag;
+                if (drag.adding && Math.hypot(e.clientX - drag.start.clientX, e.clientY - drag.start.clientY) > 4) {
+                    // Shift+左键按下后拖出去，交给遮罩编辑（移动/调框），不再原地画点。
+                    state.pinDrag = null;
+                    beginMaskEdit(drag.start);
+                } else {
+                    drag.points[drag.index] = pinPosition(e).map((v, i) => i === 2 ? v : Math.max(0, Math.min(1, v)));
+                    drag.moved = true;
+                    drawActiveOverlay();
+                    return;
+                }
+            }
             if (previewScrub?.pointerId === e.pointerId) return;
             curveHoverPointer={clientX:e.clientX,clientY:e.clientY}; curveAltDown=e.altKey;
+            shiftAddDown=e.shiftKey;
             state.curvePreviewPointer = curveHoverPointer;
             updateCurveCursor();
             if (state.rectDrag) {
@@ -3966,34 +4308,14 @@ function wm_ensureViewer(node) {
                     const yKey = keys.find(key => key[0] === 'y');
                     const maxX = Math.min(cx, 1 - cx) * L.imgW;
                     const maxY = Math.min(cy, 1 - cy) * L.imgH;
-                    let halfWidth = xKey ? Math.max(1, (original[xKey] + dx - cx) * L.imgW * (xKey === 'x1' ? -1 : 1))
+                    // Alt 拖动角点：以矩形中心对称缩放（不再有 Shift 等比锁定）
+                    const halfWidth = xKey ? Math.max(1, (original[xKey] + dx - cx) * L.imgW * (xKey === 'x1' ? -1 : 1))
                         : (original.x2 - original.x1) * L.imgW / 2;
-                    let halfHeight = yKey ? Math.max(1, (original[yKey] + dy - cy) * L.imgH * (yKey === 'y1' ? -1 : 1))
+                    const halfHeight = yKey ? Math.max(1, (original[yKey] + dy - cy) * L.imgH * (yKey === 'y1' ? -1 : 1))
                         : (original.y2 - original.y1) * L.imgH / 2;
-                    if (e.shiftKey) {
-                        const side = xKey && yKey ? Math.max(halfWidth, halfHeight) : xKey ? halfWidth : halfHeight;
-                        halfWidth = halfHeight = Math.min(side, maxX, maxY);
-                    }
                     const rx = Math.min(halfWidth, maxX) / L.imgW;
                     const ry = Math.min(halfHeight, maxY) / L.imgH;
                     Object.assign(region, {x1: cx - rx, x2: cx + rx, y1: cy - ry, y2: cy + ry});
-                } else if (e.shiftKey) {
-                    const xKey = keys.find(key => key[0] === 'x');
-                    const yKey = keys.find(key => key[0] === 'y');
-                    const anchorX = xKey ? original[xKey === 'x1' ? 'x2' : 'x1'] : (original.x1 + original.x2) / 2;
-                    const anchorY = yKey ? original[yKey === 'y1' ? 'y2' : 'y1'] : (original.y1 + original.y2) / 2;
-                    const width = xKey ? (original[xKey] + dx - anchorX) * L.imgW : 0;
-                    const height = yKey ? (original[yKey] + dy - anchorY) * L.imgH : 0;
-                    const sx = Math.sign(width) || (xKey === 'x1' ? -1 : 1);
-                    const sy = Math.sign(height) || (yKey === 'y1' ? -1 : 1);
-                    const maxWidth = xKey ? (sx < 0 ? anchorX : 1 - anchorX) : 2 * Math.min(anchorX, 1 - anchorX);
-                    const maxHeight = yKey ? (sy < 0 ? anchorY : 1 - anchorY) : 2 * Math.min(anchorY, 1 - anchorY);
-                    const side = Math.min(Math.max(Math.abs(width), Math.abs(height)), maxWidth * L.imgW, maxHeight * L.imgH);
-                    Object.assign(region, original);
-                    if (xKey) region[xKey] = anchorX + sx * side / L.imgW;
-                    else { region.x1 = anchorX - side / (2 * L.imgW); region.x2 = anchorX + side / (2 * L.imgW); }
-                    if (yKey) region[yKey] = anchorY + sy * side / L.imgH;
-                    else { region.y1 = anchorY - side / (2 * L.imgH); region.y2 = anchorY + side / (2 * L.imgH); }
                 } else {
                     Object.assign(region, original);
                     for (const key of keys) {
@@ -4110,6 +4432,12 @@ function wm_ensureViewer(node) {
         });
 
         canvasWrapper.addEventListener('pointerup', (e) => {
+            if (state.pinDrag && state.pinDrag.pointerId === e.pointerId) {
+                const drag = state.pinDrag;
+                state.pinDrag = null;
+                if (drag.adding || drag.moved) savePins(drag.points);
+                return;
+            }
             if (previewScrub?.pointerId === e.pointerId) {
                 previewScrub = null;
                 return;
@@ -4267,6 +4595,7 @@ function wm_ensureViewer(node) {
             state.rectDrag = null; writeData(); refreshTrackBtns(); updateCurveCursor();
         };
         canvasWrapper.addEventListener('pointercancel', () => {
+            state.pinDrag = null;
             previewScrub = null;
             finishRectDrag();
             if (state.curveDrag && !state.curveDraft) saveCurve(state.curveDrag.curve, state.curveDrag.original, state.curveDrag);
@@ -4308,15 +4637,14 @@ function wm_ensureViewer(node) {
                 }
                 if (index !== -1 || insideCurve(curve, p) ||
                     hitCurveSegment(curve, p, cr.width, cr.height, true)) {
+                    if (state.fillEdges) return;
                     const track = state.trackId;
                     const keys = state.manualKeyframes[track];
                     showBarMenu(e.clientX, e.clientY, [{
-                        label: `删除第 ${frame} 帧曲线`,
+                        label: "删除关键帧",
                         fn: () => {
-                            if (keys[frame]?.[0]?.curve !== curve) return;
-                            removeManualKeyframe(track, frame);
-                            const tracked = activeAutoTracks()[track];
-                            if (tracked) delete tracked[state.sampleIdx[frame] ?? frame];
+                            if (state.fillEdges || keys[frame]?.[0]?.curve !== curve) return;
+                            if (!removeManualKeyframe(track, frame)) return;
                             writeData();
                             refreshTrackBtns();
                             redraw();
@@ -4329,7 +4657,7 @@ function wm_ensureViewer(node) {
         canvasWrapper.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            handleCurveRightClick(e);
+            if (!e.shiftKey) handleCurveRightClick(e);
         });
 
         // 滚轮事件转发给 ComfyUI 画布（预览区不拦截滚轮，保持画布缩放）
@@ -4572,10 +4900,19 @@ function wm_ensureViewer(node) {
             // 留空区间随关键帧重算：区间内新画的关键帧会把它切开，不会把内容一起吞掉
             for (const tid of Object.keys(state.emptyRanges)) setEmptyRanges(tid, state.emptyRanges[tid]);
             const data = { detect: state.detectRegions, exclude: state.excludeRegions, mode: state.mode, tool: state.tool, manual: state.manualKeyframes, fill_edges: state.fillEdges, sample_idx: state.sampleIdx || [] };
-            if (Object.keys(state.emptyRanges).length) data.empty = state.emptyRanges;
+            for (const [tid, pairs] of Object.entries(state.hiddenTransitions)) {
+                const keys = state.manualKeyframes[tid] || {};
+                const frames = Object.keys(keys).map(Number).filter(f => keys[f]?.length).sort((a,b) => a-b);
+                const valid = pairs.filter(([a,b]) => keys[a]?.length && frames[frames.indexOf(a)+1] === b);
+                if (valid.length) state.hiddenTransitions[tid] = valid;
+                else delete state.hiddenTransitions[tid];
+            }
+            if (Object.keys(state.hiddenTransitions).length) data.hidden_transitions = state.hiddenTransitions;
+            if (!state.fillEdges && Object.keys(state.emptyRanges).length) data.empty = state.emptyRanges;
             data.track_ids = [...trackUnlocked].sort((a, b) => a - b);
             if (state.srcKey) data.video_id = state.srcKey;
             if (state.trackingAreas) data.tracking_areas = state.trackingAreas;
+            if (Object.keys(state.trackingPins || {}).length) data.tracking_pins = state.trackingPins;
             if (Object.keys(state.autoTracking.tracks).length || Object.keys(state.autoTracking.external_tracks || {}).length) {
                 data.auto_tracking = state.autoTracking;
             }
@@ -4607,7 +4944,14 @@ function wm_ensureViewer(node) {
                 refreshFillEdgesBtn();
                 state.manualKeyframes = (d.manual && typeof d.manual === 'object') ? d.manual : {};
                 state.emptyRanges = {};
-                if (d.empty && typeof d.empty === 'object') {
+                state.hiddenTransitions = d.hidden_transitions || {};
+                if (state.fillEdges && d.empty) {
+                    // 旧版本误将删除虚线写成留空，恢复两端之间的遮罩。
+                    for (const [tid, ranges] of Object.entries(d.empty)) {
+                        if (Array.isArray(ranges)) state.hiddenTransitions[tid] = ranges.map(([a,b]) => [a-1,b+1]);
+                    }
+                }
+                if (!state.fillEdges && d.empty && typeof d.empty === 'object') {
                     for (const [tid, ranges] of Object.entries(d.empty)) {
                         if (Array.isArray(ranges) && ranges.length) setEmptyRanges(Number(tid), ranges);
                     }
@@ -4639,9 +4983,11 @@ function wm_ensureViewer(node) {
                 }
                 // 旧数据里轨道编号可能跳号（例如只剩 5 号有内容）：恢复时压缩成 1..N，
                 // 保证"只有一个遮罩就一定在 1 号轨道"，并把归一后的结果落回 widgets
+                state.trackingAreas = d.tracking_areas || {};
+                state.trackingPins = d.tracking_pins || {};
+                state.pinDrag = null;
                 if (normalizeTrackOrder()) writeData(false);
                 refreshToolBtn();
-                state.trackingAreas = d.tracking_areas || {};
                 if (state.image) { try { syncSize(); } catch (e) {} redraw(); }
             } catch (e) {}
         };
@@ -4767,13 +5113,15 @@ function wm_ensureViewer(node) {
             }
             toolBtn.setAttribute("aria-disabled", String(!state.image || isImportedCurveTrack()));
             const editing = state.curveDraft || state.curveDrag || state.rectDrag || state.drawing;
-            const trackData = [state.manualKeyframes, state.emptyRanges, state.trackingAreas,
+            const trackData = [state.manualKeyframes, state.emptyRanges, state.trackingAreas, state.trackingPins,
                 state.autoTracking?.tracks, state.autoTracking?.external_tracks];
             const hasTrackData = trackId => trackData.some(data =>
                 Object.keys(data?.[trackId] ?? {}).length > 0);
             const selectedTracks = [state.trackId, ...extraSelectedTracks];
             const trackIds = trackData.flatMap(data => Object.keys(data ?? {}));
             const busy = Boolean(trackingRequest || editing || state.trackingAreaDraft);
+            convertTrackBtn.setAttribute("aria-disabled", String(busy || !state.image || state.pinDrag ||
+                !selectedTracks.some(tid => Object.keys(activeAutoTracks()[tid] || {}).length)));
             editScopeBtn.setAttribute("aria-disabled", String(!state.image || Boolean(trackingRequest || editing)));
             runBtn.setAttribute("aria-disabled", String(Boolean(queueingUpstream || trackingRequest)));
             clearCurBtn.setAttribute("aria-disabled", String(busy || !selectedTracks.some(hasTrackData)));
@@ -4795,6 +5143,32 @@ function wm_ensureViewer(node) {
                 autoTrackBtns[index].setAttribute("aria-disabled", String(Boolean(trackingRequest || editing || !canTrack || !hasFrames)));
             }
         }
+        const trackingSpans = (direction, start, keys) => {
+            if (isNaturalTransitionFrame(start)) return [];
+            const spans = [];
+            for (const step of direction ? [direction] : [-1, 1]) {
+                let end = start;
+                let checkedInterval = false;
+                for (let frame = start + step; frame >= 0 && frame < state.frames.length; frame += step) {
+                    if (keys[frame]?.length) {
+                        // 仅把端点交给跟踪器做位置校正，关键帧本身不参与写入。
+                        if (end !== start) end = frame;
+                        break;
+                    }
+                    // 相邻关键帧之间共用一次判定，避开显式留空的帧。
+                    if (!checkedInterval && !inEmptyRange(state.trackId, frame)) {
+                        if (isNaturalTransitionFrame(frame)) {
+                            end = start;
+                            break;
+                        }
+                        checkedInterval = true;
+                    }
+                    end = frame;
+                }
+                if (end !== start) spans.push({step, end});
+            }
+            return spans;
+        };
         const runMaskTracking = async direction => {
             const {trackId, frameIdx: start, srcKey: videoId} = state;
             const keys = state.manualKeyframes[trackId] || {};
@@ -4807,20 +5181,20 @@ function wm_ensureViewer(node) {
                 trackingNotice("请在当前轨道画好遮罩，再从这一帧开始跟踪", "warn");
                 return;
             }
-            const spans = (direction ? [direction] : [-1, 1]).map(step => {
-                let end = start + step;
-                while (end >= 0 && end < state.frames.length && !keys[end]?.length) end += step;
-                const anchored = end >= 0 && end < state.frames.length;
-                return {step, end: anchored ? end : end - step};
-            }).filter(span => span.end !== start);
+            const spans = trackingSpans(direction, start, keys);
             if (!spans.length) {
-                trackingNotice("该方向没有可跟踪的帧");
+                trackingNotice("该方向没有可跟踪的帧，已保留关键帧和自然过渡");
                 return;
             }
             const area = state.trackingAreas?.[trackId]?.[start];
             const corners = ({x1, y1, x2, y2}) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
             const outline = source.poly || corners(source);
-            const polygon = area ? corners(area) : outline;
+            const pins = currentPins().filter(p => p[2] !== 0).map(([x, y]) => [x, y]);
+            if (!pins.length && currentPins().length) {
+                trackingNotice("跟踪点已全部丢失，请拖动红点修正位置或清空跟踪点", "warn");
+                return;
+            }
+            const polygon = area && !pins.length ? corners(area) : outline;
             const generation = previewGeneration;
             const snapshot = dataWidget.value;
             const controller = new AbortController();
@@ -4876,12 +5250,15 @@ function wm_ensureViewer(node) {
                     const response = await api.fetchApi("/xzg/manual-mask/track", {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
-                        body: JSON.stringify({video_id: videoId, first_frame: previewFirstFrame, start, end, polygon, job}),
+                        body: JSON.stringify({video_id: videoId, first_frame: previewFirstFrame, start, end, polygon, job,
+                            pins: pins.length ? pins : undefined}),
                         signal: controller.signal,
                     });
                     if (response.status === 404) throw new Error("请重启 ComfyUI 后端并重新加载视频");
                     const result = await response.json();
                     if (!response.ok) throw new Error(result.error || "跟踪请求失败");
+                    if (pins.length && result.pins?.length !== result.transforms.length)
+                        throw new Error("请重启 ComfyUI 后端以启用手动跟踪点");
                     clearInterval(progressTimer);
                     completed += result.transforms.length;
                     updateProgress(completed);
@@ -4893,14 +5270,19 @@ function wm_ensureViewer(node) {
                     return;
                 }
                 const tracks = activeAutoTracks();
-                keys[start] ||= [JSON.parse(JSON.stringify(source))];
-                if (start === 0) keys[start][0].tracking_origin = true;
+                if (!keys[start]?.length) {
+                    keys[start] = [JSON.parse(JSON.stringify(source))];
+                    if (start === 0) keys[start][0].tracking_origin = true;
+                }
                 state.manualKeyframes[trackId] = keys;
                 const frames = tracks[trackId] ||= {};
                 for (const {step, end, result} of results) {
                     const transforms = result.transforms;
                     for (let frame = start + step; frame !== end + step; frame += step) {
+                        if (keys[frame]?.length) continue;
                         delete frames[state.sampleIdx[frame] ?? frame];
+                        if (!state.trackingPins?.[trackId]?.[frame]?.manual)
+                            delete state.trackingPins?.[trackId]?.[frame];
                     }
                     const projectRegion = matrix => {
                         const evaluate = ([a, b, c], x, y) => a*x + b*y + c;
@@ -4913,6 +5295,11 @@ function wm_ensureViewer(node) {
                         const region = {poly: outline.map(point => map(...point))};
                         if (region.poly.some(point => point.some(v => !Number.isFinite(v)))) return null;
                         if (!source.poly) {
+                            if (pins.length) {
+                                const xs = region.poly.map(p => p[0]), ys = region.poly.map(p => p[1]);
+                                return {x1: Math.min(...xs), y1: Math.min(...ys),
+                                    x2: Math.max(...xs), y2: Math.max(...ys)};
+                            }
                             const [cx, cy] = map((source.x1 + source.x2) / 2, (source.y1 + source.y2) / 2);
                             const scale = Math.sqrt(Math.abs(polySignedArea(region.poly)) /
                                 Math.abs(polySignedArea(outline)));
@@ -4950,6 +5337,9 @@ function wm_ensureViewer(node) {
                     transforms.forEach((matrix, index) => {
                         const frame = start + step * (index + 1);
                         if (keys[frame]?.length) return;
+                        if (result.pins && !state.trackingPins[trackId][frame]?.manual) {
+                            state.trackingPins[trackId][frame] = {points: result.pins[index]};
+                        }
                         const region = result.reliable?.[index] === false ? null : projectRegion(matrix);
                         const frameKey = state.sampleIdx[frame] ?? frame;
                         if (!region) {
@@ -4996,6 +5386,8 @@ function wm_ensureViewer(node) {
                     });
                 }
                 state.autoTracking = {...state.autoTracking, video_id: videoId, tracks};
+                if (pins.length && results.some(({result}) => result.reliable.includes(false)))
+                    trackingNotice("部分帧跟踪失败，时间轴已淡化。可拖动红点修正后继续跟踪。", "warn");
                 writeData();
                 void saveMaskVersion(dataWidget.value);
                 if (direction && state.trackId === trackId && state.frameIdx === start) {
@@ -5041,7 +5433,23 @@ function wm_ensureViewer(node) {
                 trackingNotice("外部遮罩中没有可转换的闭合轮廓", "warn");
                 return;
             }
-            const tracks = {...activeAutoTracks()};
+            // 导入是「整体替换」语义：先把现有绘制内容（关键帧/曲线/留空/跟踪点/跟踪区域）
+            // 和轨道全部清掉，再从外部遮罩重新铺一遍，避免旧框和新框叠在一起。
+            state.detectRegions = [];
+            state.excludeRegions = [];
+            state.manualKeyframes = {};
+            state.emptyRanges = {};
+            state.hiddenTransitions = {};
+            state.trackingAreas = {};
+            state.trackingPins = {};
+            state.autoTracking = {video_id: state.srcKey, tracks: {}, external_tracks: {}};
+            state.drawing = state.curveDraft = state.curveDrag = state.rectDrag = null;
+            state.pinDrag = null;
+            state.trackingAreaDraft = null;
+            trackUnlocked = new Set([1]);
+            extraSelectedTracks.clear();
+            state.trackId = 1;
+            const tracks = {};
             const externalTracks = {...state.autoTracking.external_tracks};
             const dimensions = {
                 width: payload.width || state.image?.naturalWidth || 1,
@@ -5049,7 +5457,7 @@ function wm_ensureViewer(node) {
             };
             let firstTid = null;
             for (const [offset, regions] of imported) {
-                const tid = (request.trackId - 1 + Number(offset)) % trackBtns.length + 1;
+                const tid = Number(offset) % trackBtns.length + 1;   // 轨道已清空，直接从 1 号开始排
                 if (firstTid === null) firstTid = tid;
                 Object.values(regions).forEach(region => upgradeImportedCurve(region, dimensions));
                 state.manualKeyframes[tid] ||= {};
@@ -5067,7 +5475,30 @@ function wm_ensureViewer(node) {
             writeData();
             redraw();
         };
-        const receivePreview = message => {
+        let previewKey;
+        let removed = false;
+        const cacheKey = video => JSON.stringify([node.graph?.id, node.id, video]);
+        const rememberPreview = () => {
+            if (!previewKey || removed) return;
+            const {frameIdx, trackId, viewStart, viewSpan} = state;
+            trackingPreviews.delete(previewKey);
+            trackingPreviews.set(previewKey, {
+                preview_str: loadedPreview, frameIdx, trackId, viewStart, viewSpan,
+                view: {...view},
+                // 不让后台标签长期占用数百帧解码内存。
+                frames: typeof WeakRef === "function" ? new WeakRef(state.frames) : null,
+            });
+            if (trackingPreviews.size > 24) trackingPreviews.delete(trackingPreviews.keys().next().value);
+        };
+        chainCallback(node, "onSerialize", rememberPreview);
+        chainCallback(node, "onRemoved", () => {
+            rememberPreview();
+            removed = true;
+            ++previewGeneration;
+            stopPlay();
+        });
+        const receivePreview = (message, resume) => {
+            if (removed) return;
             hideProgress();
             const pv = (Array.isArray(message.preview) ? message.preview[0] : message.preview) || {};
             if (!pv || !pv.preview_str) return;
@@ -5075,11 +5506,14 @@ function wm_ensureViewer(node) {
             const pd0 = JSON.parse(pv.preview_str);
                 const pd = (pd0 && pd0.frames) ? pd0.frames : pd0;
                 if (Array.isArray(pd) && pd.length > 0) {
+                    state.viewSpan = resume?.viewSpan ?? 0;
+                    state.viewStart = resume?.viewStart ?? 0;
                     if (pv.preview_str === loadedPreview) {
                         state.image = state.frames[state.frameIdx] || null;
                         readData();
                         applyMaskImport(message);
                         syncSize();
+                        drawKfBar();
                         redraw();
                         for (const index of failedPreviewFrames) {
                             loadPreviewFrame(pd[index], index, previewGeneration);
@@ -5098,11 +5532,10 @@ function wm_ensureViewer(node) {
                     try { saved = JSON.parse(dataWidget.value) || {}; } catch {}
                     const previousKey = saved.video_id || state.srcKey || saved.auto_tracking?.video_id;
                     // 总帧数与图片加载进度无关，关键帧刻度从载入开始就固定。
-                    state.frames = new Array(pd.length);
-                    state.frameIdx = 0;
-                    state.image = null;
-                    // 时间轴缩放只在本页有效：载入视频（含刷新浏览器后重新加载）一律回到全帧
-                    state.viewSpan = 0; state.viewStart = 0;
+                    previewKey = newKey ? cacheKey(newKey) : null;
+                    state.frames = resume?.frames?.deref() || new Array(pd.length);
+                    state.frameIdx = resume?.frameIdx ?? 0;
+                    state.image = state.frames[state.frameIdx] || null;
                     readData();
                     if (newKey && previousKey && newKey !== previousKey) {
                         clearRegions();
@@ -5116,16 +5549,27 @@ function wm_ensureViewer(node) {
                         }
                     }
                     applyMaskImport(message);
+                    if (resume) {
+                        if (trackUnlocked.has(resume.trackId)) state.trackId = resume.trackId;
+                        Object.assign(view, resume.view);
+                        applyPreviewView();
+                        if (state.image) syncSize();
+                    }
                     refreshTrackBtns();
                     redraw();
-                    pd.forEach((file, index) => loadPreviewFrame(file, index, generation));
+                    rememberPreview();
+                    const current = state.frameIdx;
+                    if (!state.image) loadPreviewFrame(pd[current], current, generation);
+                    pd.forEach((file, index) => {
+                        if (index !== current && !state.frames[index]) loadPreviewFrame(file, index, generation);
+                    });
                     syncTimelineRange();   // 滑块 min/max 跟随时间轴窗口（新视频为全帧 0..N-1）
-                    slider.value = 0;
+                    slider.value = current;
                     slider.disabled = pd.length < 2;
                     slider.style.opacity = pd.length < 2 ? "0.3" : "1";
                     slider.style.pointerEvents = pd.length < 2 ? "none" : "";
                     slider.style.cursor = pd.length < 2 ? "default" : "pointer";
-                    frameInfo.innerText = `0/${Math.max(0, pd.length - 1)}`;
+                    frameInfo.innerText = `${current}/${pd.length - 1}`;
                     // 帧号文本宽度固定：按最大帧号位数预留（如 120 帧 → "i/120" 最多 7 字符）。
                     // 否则 38/120 → 100/120 两位变三位时文本变宽，挤压 flex:1 的滑条，
                     // 导致右侧播放条在拖动过程中变窄/位移。monospace 下 1ch = 一个字符宽。
@@ -5150,7 +5594,15 @@ function wm_ensureViewer(node) {
                 }
             } catch (e) {}
         };
-        chainCallback(node, "onExecuted", receivePreview);
+        chainCallback(node, "onExecuted", message => receivePreview(message));
+        const restorePreview = () => {
+            if (removed || loadedPreview || !trackingPreviews.size) return;
+            let video;
+            try { video = JSON.parse(dataWidget.value)?.video_id; } catch { return; }
+            const saved = video && trackingPreviews.get(cacheKey(video));
+            if (saved) receivePreview({preview: saved}, saved);
+        };
+        chainCallback(node, "onConfigure", () => queueMicrotask(restorePreview));
         emptyTrackingViewers.set(node, detail => {
             receivePreview(detail);
             pendingEmptyNotice = detail.message;
@@ -5260,7 +5712,7 @@ function wm_ensureViewer(node) {
         setTimeout(() => { try { drawKfBar(); } catch (e) {} }, 250);
         // 延迟兜底：ComfyUI 加载工作流时 widget 值晚于 onNodeCreated 填充，
         // 到点再同步一次，确保视窗画出与后端一致的标注（持久化方案：刷新后恢复已画框）
-        setTimeout(() => { try { readData(); applySwitch(); } catch (e) {} }, 450);
+        setTimeout(() => { if (!removed) { try { restorePreview(); readData(); applySwitch(); } catch (e) {} } }, 450);
         console.log("[小珠光视频遮罩手工跟踪] 视窗创建完成");
     } catch (err) {
         console.error("[小珠光视频遮罩手工跟踪] 视窗创建异常:", err);

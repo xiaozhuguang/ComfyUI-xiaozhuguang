@@ -12,6 +12,32 @@ const context = vm.createContext({});
 vm.runInContext(source.slice(start, end), context);
 const prune = context.filterPromptOutput;
 
+test("scheduler uses the submitted branch and drops outdated rows when settings change", () => {
+    const loader = {id: 85, widgets: [{name: "帧数上限", value: 120}, {name: "视频", value: "a.mp4"}]};
+    const graph = {_nodes: [{id: 80, type: "scheduler"}]};
+    const node = {id: 100, type: "scheduler", graph, inputs: [{link: 1}], getInputNode: () => loader,
+        widgets: [{name: "分段帧数", value: 80}]};
+    graph._nodes.push(node);
+    let check;
+    const ctx = vm.createContext({app: {graph}, SCHEDULER_NODE_TYPE: "scheduler",
+        activeSession: {node, schedulerId: "100"}, xzgRenderSegRows() {},
+        setInterval(fn) { check = fn; }, clearInterval() {}});
+    for (const name of ["findSchedulerNode", "schedulerInputKey", "clearSchedulerRows", "xzgMirrorSegRows"]) {
+        const pos = source.indexOf("function " + name + "(");
+        vm.runInContext(source.slice(pos, source.indexOf("\n}", pos) + 2), ctx);
+    }
+    assert.equal(ctx.findSchedulerNode({100: {}}), node);
+    assert.equal(ctx.findSchedulerNode(), node);
+    for (const widget of [...node.widgets, ...loader.widgets]) {
+        ctx.xzgMirrorSegRows(node, [{}, {}]);
+        check();
+        assert.equal(node._xzgSegRows.length, 2);
+        widget.value = widget.name === "视频" ? "b.mp4" : 50;
+        check();
+        assert.equal(node._xzgSegRows.length, 0);
+    }
+});
+
 test("disk merge retains the saver prefix before pruning the saver", () => {
     const prompt = {output: {
         1: {inputs: {}},

@@ -30,4 +30,5 @@ def prepare_reference(images, fps, info):
         info["message"] = "参考画面准备失败，详情见 ComfyUI 控制台。"
         info["message_en"] = "Unable to prepare the reference. See the ComfyUI console."
     else:
+        info["fps"] = float(fps)
         info["video"] = {"filename": path.name, "subfolder": directory.name, "type": "temp"}

@@ -5,98 +5,48 @@ import numpy as np
 import torch
 
 
+def _smoothing_sigma(frames):
+    # Keep the original curve from 3 upwards, with distinct low strengths.
+    return (0.0, 0.35, 0.425)[frames] if 0 <= frames < 3 else frames / 6
+
+
 class XiaozhuguangMaskCleanupRepair:
     CATEGORY = "小珠光/图片"
     RETURN_TYPES = ("MASK",)
     RETURN_NAMES = ("mask",)
     FUNCTION = "execute"
-    DESCRIPTION = "视频遮罩：清理杂点，扩展/收缩，修复形状，跨帧平滑，最后可选二值化。时间平滑独立于清理和修复开关，无输入返回None。"
+    DESCRIPTION = "视频遮罩：扩展/收缩，修复形状，跨帧平滑，最后可选二值化。填补小孔、去除细碎区域和边缘圆滑分别设为0即可关闭，无输入返回None。"
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
                 "erode_dilate": ("INT", {"default": 0, "min": -128, "max": 128,
-                                          "tooltip": "独立扩展遮罩：负值收缩、正值扩张；绝对值为每侧像素数。不受清理杂点和修复形状开关控制，0不处理。"}),
+                                          "tooltip": "独立扩展遮罩：负值收缩、正值扩张；绝对值为每侧像素数。0不处理。"}),
                 "tapered_corners": ("BOOLEAN", {"default": False, "tooltip": "扩展/收缩时使用十字核逐像素处理，收尖角；关闭时使用方形核。"}),
-                "cleanup_enabled": ("BOOLEAN", {"default": True}),
-                "threshold": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 1.0, "step": 0.01,
-                                         "tooltip": "只用于识别清理区域；存活区域保留原遮罩的软边数值。"}),
-                "method": (["收缩重建", "连通区域"], {"default": "收缩重建"}),
-                "shrink": ("INT", {"default": 4, "min": 1, "max": 128,
-                                    "tooltip": "收缩重建的收缩次数；没有存活核心的独立细碎区域被清除，存活区域恢复原轮廓。"}),
-                "min_pixels": ("INT", {"default": 32, "min": 1, "max": 1000000,
-                                        "tooltip": "仅连通区域模式使用：区域在单帧中的最大面积下限。"}),
-                "min_frames": ("INT", {"default": 2, "min": 1, "max": 1000,
-                                        "tooltip": "区域至少持续这些帧；单帧自动跳过。连通区域模式中大主体可豁免持续时间要求。1为关闭时间筛选。"}),
-                "edge_grow": ("INT", {"default": 4, "min": 0, "max": 128,
-                                       "tooltip": "扩展存活区域的保留范围，保护原有软边；不会生成原遮罩中不存在的白色像素。"}),
-                "repair_enabled": ("BOOLEAN", {"default": False}),
                 "fill_holes": ("INT", {"default": 0, "min": 0, "max": 128,
                                         "tooltip": "灰度闭运算的像素半径，修补小孔和窄缺口；不是无条件填满所有封闭孔洞。"}),
                 "remove_isolated_pixels": ("INT", {"default": 0, "min": 0, "max": 32,
-                                                    "tooltip": "灰度开运算的像素半径，清除细碎区域；可能改变细小轮廓。"}),
+                                                    "tooltip": "逐帧删除像素数不超过此值的独立小块，0 关闭。斜角相接也算相连。先去杂点，再扩展或修复遮罩。"}),
                 "smooth": ("INT", {"default": 0, "min": 0, "max": 128,
                                     "tooltip": "平滑黑白遮罩的轮廓，平滑后的边缘仍是纯黑白。数值为平滑半径，0关闭。"}),
-                "blur": ("INT", {"default": 0, "min": 0, "max": 128,
-                                  "tooltip": "直接对灰度遮罩做高斯模糊，数值为核半径。0不处理。"}),
-                "mask_binarize": ("BOOLEAN", {"default": False, "tooltip": "最后一步二值化：大于阈值变为1，其余变为0。独立于清理和修复开关。"}),
-                "mask_threshold": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.01,
-                                            "tooltip": "调高阈值，半透明边缘更容易变黑，白色遮罩更容易缩小。调低阈值，更多半透明区域会变白，白色遮罩更容易扩大。仅开启遮罩二值化时生效。"}),
+                "mask_binarize": ("BOOLEAN", {"default": False, "tooltip": "最后一步将大于 0.3 的遮罩值变为纯白，其余变为纯黑。"}),
             },
             "optional": {
                 "mask": ("MASK",),
                 "temporal_smooth_radius": ("INT", {"default": 0, "min": 0, "max": 16,
                     "tooltip": "补齐前后都有遮罩的连续漏检帧。数值为允许补齐的最大空档帧数，0关闭。"}),
-                "position_smoothing_frames": ("INT", {"default": 1, "min": 1, "max": 240,
-                    "tooltip": "平滑视频遮罩的移动轨迹，减少相邻帧之间的位置抖动。数值越大，移动越平缓，快速转向也更容易被抹平。1关闭。"}),
-                "scale_smoothing_frames": ("INT", {"default": 1, "min": 1, "max": 240,
-                    "tooltip": "平滑遮罩宽高的变化。数值越大，缩放越平缓。1关闭。"}),
+                "position_smoothing_frames": ("INT", {"default": 0, "min": 0, "max": 240,
+                    "tooltip": "平滑视频遮罩的移动轨迹，减少相邻帧之间的位置抖动。数值越大，移动越平缓，快速转向也更容易被抹平。0关闭。"}),
+                "scale_smoothing_frames": ("INT", {"default": 0, "min": 0, "max": 240,
+                    "tooltip": "平滑遮罩宽高的变化。数值越大，缩放越平缓。0关闭。"}),
                 "contour_smoothing_radius": ("INT", {"default": 0, "min": 0, "max": 4,
                     "tooltip": "对齐相邻帧后取遮罩的中值，减少轮廓闪烁。数值为前后各取的帧数，0关闭。"}),
             },
         }
 
     @staticmethod
-    def _cleanup(values, temporal, threshold, method, shrink, min_pixels, min_frames, edge_grow, ndi):
-        binary = values > threshold
-        if not binary.any():
-            values.fill(0)
-            return values
-        connectivity = np.ones((3,) * binary.ndim, dtype=bool)
-        labels, count = ndi.label(binary, structure=connectivity)
-        objects = ndi.find_objects(labels)
-        durations = np.zeros(count + 1, dtype=np.int64)
-        for index, region in enumerate(objects, 1):
-            durations[index] = region[0].stop - region[0].start if temporal else 1
-        if method == "收缩重建":
-            # Spatial erosion only; time connectivity is used to recover tracks.
-            cross = ndi.generate_binary_structure(2, 1)
-            core = np.stack([ndi.binary_erosion(frame, structure=cross, iterations=shrink,
-                                               border_value=1) for frame in binary]) if temporal else ndi.binary_erosion(
-                                                   binary, structure=cross, iterations=shrink, border_value=1)
-            keep = np.zeros(count + 1, dtype=bool)
-            keep[np.unique(labels[core])] = True
-            keep &= durations >= min_frames
-        else:
-            peak = np.zeros(count + 1, dtype=np.int64)
-            for frame in labels if temporal else labels[None]:
-                peak = np.maximum(peak, np.bincount(frame.ravel(), minlength=count + 1))
-            peak[0] = 0
-            substantial = (peak >= peak.max() * 0.5) & (peak > 0)
-            keep = (peak >= min_pixels) & ((durations >= min_frames) | substantial)
-        keep[0] = False
-        selected = keep[labels]
-        if edge_grow:
-            cross = ndi.generate_binary_structure(2, 1)
-            selected = np.stack([ndi.binary_dilation(frame, structure=cross, iterations=edge_grow)
-                                 for frame in selected]) if temporal else ndi.binary_dilation(
-                                     selected, structure=cross, iterations=edge_grow)
-        np.multiply(values, selected, out=values)
-        return values
-
-    @staticmethod
-    def _repair_cpu(values, erode_dilate, fill_holes, remove_isolated_pixels, smooth, blur, ndi, check, tapered_corners=False):
+    def _repair_cpu(values, erode_dilate, fill_holes, smooth, ndi, check, tapered_corners=False):
         for i, frame in enumerate(values):
             check()
             if erode_dilate and tapered_corners:
@@ -111,23 +61,19 @@ class XiaozhuguangMaskCleanupRepair:
                 frame = ndi.grey_dilation(frame, size=2 * erode_dilate + 1, mode="nearest")
             if fill_holes:
                 frame = ndi.grey_closing(frame, size=2 * fill_holes + 1, mode="nearest")
-            if remove_isolated_pixels:
-                frame = ndi.grey_opening(frame, size=2 * remove_isolated_pixels + 1, mode="nearest")
             if smooth:
                 frame = ndi.gaussian_filter((frame > 0.5).astype(np.float32), sigma=max(0.5, smooth / 3), radius=smooth, mode="nearest")
                 frame = (frame > 0.5).astype(np.float32)
-            if blur:
-                frame = ndi.gaussian_filter(frame, sigma=max(0.5, blur / 3), radius=blur, mode="nearest")
             values[i] = frame
         return values
 
     @staticmethod
-    def _repair_gpu(values, erode_dilate, fill_holes, remove_isolated_pixels, smooth, blur, check, tapered_corners=False):
+    def _repair_gpu(values, erode_dilate, fill_holes, smooth, check, tapered_corners=False):
         import torch.nn.functional as F
         device = torch.device("cuda", torch.cuda.current_device())
         free = torch.cuda.mem_get_info(device)[0]
         height, width = values.shape[1:]
-        radius = max(abs(erode_dilate), fill_holes, remove_isolated_pixels, smooth, blur)
+        radius = max(abs(erode_dilate), fill_holes, smooth)
         # Bound concurrent padded buffers; do not retain the whole video on GPU.
         frame_bytes = (height + 2 * radius) * (width + 2 * radius) * 4 * 16
         chunk_size = max(1, min(8, int(free * 0.2) // max(1, frame_bytes)))
@@ -161,13 +107,9 @@ class XiaozhuguangMaskCleanupRepair:
                     x = morph(x, abs(erode_dilate), erode_dilate > 0, tapered_corners)
                 if fill_holes:
                     x = morph(morph(x, fill_holes, True), fill_holes, False)
-                if remove_isolated_pixels:
-                    x = morph(morph(x, remove_isolated_pixels, False), remove_isolated_pixels, True)
                 if smooth:
                     x = gaussian((x > 0.5).float(), smooth)
                     x = (x > 0.5).float()
-                if blur:
-                    x = gaussian(x, blur)
                 values[start:start + len(x)] = x[:, 0].cpu().numpy()
                 del x
         return values
@@ -203,13 +145,13 @@ class XiaozhuguangMaskCleanupRepair:
         sizes = np.asarray(sizes)
         bounds = np.asarray(bounds)
         target_centers = centers
-        if position_frames > 1:
+        if position_frames > 0:
             target_centers = ndi.gaussian_filter1d(
-                centers, max(0.5, position_frames / 6), axis=0, mode="nearest")
+                centers, _smoothing_sigma(position_frames), axis=0, mode="nearest")
         target_sizes = sizes
-        if scale_frames > 1:
+        if scale_frames > 0:
             target_sizes = np.exp(ndi.gaussian_filter1d(
-                np.log(sizes), max(0.5, scale_frames / 6), axis=0, mode="nearest"))
+                np.log(sizes), _smoothing_sigma(scale_frames), axis=0, mode="nearest"))
         pending = deque()
         for index, frame in enumerate(segment):
             check()
@@ -275,18 +217,16 @@ class XiaozhuguangMaskCleanupRepair:
                     order=1, mode="grid-constant")
                 values[i] = (1 - weight) * before + weight * after
 
-    def execute(self, cleanup_enabled=True, threshold=0.3,
-                method="收缩重建", shrink=4, min_pixels=32, min_frames=2, edge_grow=4,
-                repair_enabled=False, erode_dilate=0, fill_holes=0,
-                remove_isolated_pixels=0, smooth=0, blur=0, mask=None,
-                mask_binarize=False, mask_threshold=0.5, tapered_corners=False,
-                temporal_smooth_radius=0, position_smoothing_frames=1, scale_smoothing_frames=1,
+    def execute(self, erode_dilate=0, fill_holes=0,
+                remove_isolated_pixels=0, smooth=0, mask=None,
+                mask_binarize=False, tapered_corners=False,
+                temporal_smooth_radius=0, position_smoothing_frames=0, scale_smoothing_frames=0,
                 contour_smoothing_radius=0):
         if mask is None or mask.numel() == 0:
             return (None,)
-        smooth_geometry = position_smoothing_frames > 1 or scale_smoothing_frames > 1 or contour_smoothing_radius > 0
-        if not any((cleanup_enabled, repair_enabled, erode_dilate, mask_binarize,
-                    temporal_smooth_radius, smooth_geometry)):
+        smooth_geometry = position_smoothing_frames > 0 or scale_smoothing_frames > 0 or contour_smoothing_radius > 0
+        options = (erode_dilate, fill_holes, smooth)
+        if not any(options) and not (remove_isolated_pixels or mask_binarize or temporal_smooth_radius or smooth_geometry):
             return (mask,)
         from scipy import ndimage as ndi
         try:
@@ -301,20 +241,23 @@ class XiaozhuguangMaskCleanupRepair:
             source = source.unsqueeze(0)
         if source.ndim != 3:
             raise ValueError("遮罩需要[批次, 高, 宽]或[高, 宽]格式。")
-        if method not in ("收缩重建", "连通区域"):
-            raise ValueError("未知的遮罩处理模式。")
+
         def prepare_values():
             values = source.detach().to(device="cpu", dtype=torch.float32, copy=True).numpy()
-            if cleanup_enabled:
-                if len(values) > 1:
-                    self._cleanup(values, True, threshold, method, shrink, min_pixels, min_frames, edge_grow, ndi)
-                else:
-                    self._cleanup(values[0], False, threshold, method, shrink, min_pixels, 1, edge_grow, ndi)
+            # Remove whole islands before expansion can join them to the subject.
+            if remove_isolated_pixels:
+                neighbors = np.ones((3, 3), dtype=bool)
+                for frame in values:
+                    check()
+                    labels, count = ndi.label(frame > 0, structure=neighbors)
+                    if count:
+                        remove = np.bincount(labels.ravel()) <= remove_isolated_pixels
+                        remove[0] = False
+                        frame[remove[labels]] = 0
             return values
 
         values = prepare_values()
-        if erode_dilate or (repair_enabled and any((fill_holes, remove_isolated_pixels, smooth, blur))):
-            options = (erode_dilate,) + ((fill_holes, remove_isolated_pixels, smooth, blur) if repair_enabled else (0, 0, 0, 0))
+        if any(options):
             # Small jobs cost less on CPU than a round trip across PCIe.
             use_gpu = torch.cuda.is_available() and values.size >= 256 * 256
             if use_gpu:
@@ -349,7 +292,7 @@ class XiaozhuguangMaskCleanupRepair:
         if mask_binarize:
             for frame in values:
                 check()
-                np.greater(frame, float(mask_threshold), out=frame)
+                np.greater(frame, 0.3, out=frame)
         else:
             np.clip(values, 0, 1, out=values)
         check()

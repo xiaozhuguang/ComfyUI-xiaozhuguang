@@ -977,9 +977,11 @@ const BATCH_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 // 「小珠光场景切点分段」节点：存在时作为分段的唯一配置源（对话框只做展示/编辑）
-function findSchedulerNode() {
+function findSchedulerNode(output = null) {
     const nodes = (typeof app !== "undefined" && app.graph?._nodes) || [];
-    return nodes.find((n) => n?.type === SCHEDULER_NODE_TYPE) || null;
+    const target = output ? null : activeSession?.schedulerId;
+    return nodes.find(n => n?.type === SCHEDULER_NODE_TYPE &&
+        (output ? output[String(n.id)] : target == null || String(n.id) === String(target))) || null;
 }
 
 // ── 分段信息镜像到调度节点：直接显示在节点上，免开批处理弹窗 ─────────────────
@@ -1084,9 +1086,52 @@ function xzgBindSegRowsDrag(node, element) {
     };
 }
 
+// 只跟踪影响分段的设置和上游连接，不将历史分段结果作为工作流输入。
+function schedulerInputKey(node) {
+    const seen = new Set();
+    const values = [];
+    function visit(current) {
+        if (!current || seen.has(current)) return;
+        seen.add(current);
+        values.push(current.id);
+        for (const w of current.widgets || []) {
+            if (["分段模式", "分段帧数", "场景阈值", "视频", "跳过帧数", "帧数上限", "强制帧率"].includes(w.name))
+                values.push(w.name, w.value);
+        }
+        for (const [i, input] of (current.inputs || []).entries()) {
+            if (input.link == null) continue;
+            values.push(i, input.link);
+            visit(current.getInputNode?.(i));
+        }
+    }
+    visit(node);
+    return JSON.stringify(values);
+}
+
+function clearSchedulerRows(node) {
+    clearInterval(node._xzgRowsTimer);
+    node._xzgRowsTimer = null;
+    node._xzgSegRows = [];
+    node._xzgBatchStatus = null;
+    node._xzgInputKey = null;
+    xzgRenderSegRows(node);
+}
+
 function xzgMirrorSegRows(schedNode, rows) {
     if (!schedNode) return;
     schedNode._xzgSegRows = Array.isArray(rows) ? rows : [];
+    schedNode._xzgInputKey = schedulerInputKey(schedNode);
+    // 上游控件也可能由视频预览或其他插件直接赋值，未必触发 callback。
+    clearInterval(schedNode._xzgRowsTimer);
+    schedNode._xzgRowsTimer = setInterval(() => {
+        if (!schedNode.graph || schedNode.graph !== app.graph) {
+            clearInterval(schedNode._xzgRowsTimer);
+            return;
+        }
+        if (activeSession?.node === schedNode && (activeSession.isRunning || activeSession.isPreparing)) return;
+        if (schedulerInputKey(schedNode) !== schedNode._xzgInputKey) clearSchedulerRows(schedNode);
+    }, 400);
+    if (activeSession?.node === schedNode) activeSession.rows = schedNode._xzgSegRows;
     xzgRenderSegRows(schedNode);
 }
 
@@ -1160,8 +1205,6 @@ function setNodeWidgetValue(node, name, value) {
     if (!w) return false;
     w.value = value;
     node.setDirtyCanvas?.(true, true);
-    // 「当前段」是隐藏控件，部分前端要靠图变更通知才会把新值纳入下一次 graphToPrompt；
-    // 漏掉这一步时第 2 段起提交的仍是上一段的值，表现为「只跑第一段」。
     try { (node.graph || (typeof app !== "undefined" ? app.graph : null))?.change?.(); } catch (_) { /* ignore */ }
     return true;
 }
@@ -1896,6 +1939,9 @@ function syncSession() {
         if (live) {
 
 
+            if (live !== s.node && s.isRunning && s.rows && live.type === SCHEDULER_NODE_TYPE) {
+                xzgMirrorSegRows(live, s.rows);
+            }
             s.node = live;
 
 
@@ -2398,7 +2444,7 @@ async function runBatch(node, segments, ui, abortFlag, session = null, selected 
             workflowId: session.graphId !== NIL_GRAPH_ID ? session.graphId : undefined,
             video: String(findWidget(liveNode, "视频")?.value || ""),
             segments: segments.map(segment => ({...segment})), lastPadFrames: segments.lastPadFrames || 0, fps: srcFps,
-            table: String(findWidget(rootNode, "段表")?.value || ""), cacheBatch: session.cacheBatch, mergeIds,
+            table: session.table || "", cacheBatch: session.cacheBatch, mergeIds,
             nextIndex: 0, promptId: null, outputs: [], skippedByNode: {},
         };
         saveBatchCheckpoint(session);
@@ -2601,10 +2647,8 @@ async function runBatch(node, segments, ui, abortFlag, session = null, selected 
                 if (attempt === 1) {
 
 
-                    // 只写「当前段」，后端从本轮素材缓存切片
-                    if (schedNode) {
-                        setNodeWidgetValue(schedNode, "当前段", i);
-                    } else {
+                    // 分段索引只由 useSchedulerCache 写入本次请求，避免保存到工作流。
+                    if (!schedNode) {
                         wSkip.value = segSkipFrames;
                         wLimit.value = segLimitFrames;
                     }
@@ -3581,6 +3625,7 @@ function openBatchDialog(node, autoStart = false, resume = null, resumeLockHeld 
 
 
         nodeId: String(node.id),
+        schedulerId: node.type === SCHEDULER_NODE_TYPE ? String(node.id) : undefined,
 
 
         mergeIds: [],
@@ -3913,7 +3958,8 @@ function openBatchDialog(node, autoStart = false, resume = null, resumeLockHeld 
         session.isPreparing = true;
         session.schedulerId = String(sched.id);
         session.cacheBatch = globalThis.crypto.randomUUID();
-        setNodeWidgetValue(sched, "缓存批次", session.cacheBatch);
+        clearSchedulerRows(sched);
+        session.rows = null;
         setUiLocked(true);
         ui.status("正在接收并缓存图像，分析场景切点…");
         try {
@@ -3929,7 +3975,7 @@ function openBatchDialog(node, autoStart = false, resume = null, resumeLockHeld 
             const fps = Number(info?.scene_fps?.[0]);
             if (!table || !(fps > 0)) throw new Error("未收到分段节点生成的缓存段表，请重启 ComfyUI 后重试");
             session.sceneFps = fps;
-            setNodeWidgetValue(sched, "段表", table);
+            session.table = table;
             setNodeWidgetValue(sched, "当前段", 0);
             const ranges = table.split(",").map(part => part.split(":").map(Number));
             segments = ranges.map(([a, b]) => ({start: a / fps, end: b / fps}));
@@ -4087,8 +4133,8 @@ function openBatchDialog(node, autoStart = false, resume = null, resumeLockHeld 
         segments = resume.segments.map(segment => ({...segment}));
         segments.lastPadFrames = resume.lastPadFrames || 0;
         const sched = findLiveNode(resume.schedulerId, SCHEDULER_NODE_TYPE);
-        setNodeWidgetValue(sched, "段表", resume.table);
-        setNodeWidgetValue(sched, "当前段", resume.nextIndex);
+        session.table = resume.table;
+        setNodeWidgetValue(sched, "当前段", 0);
         xzgMirrorSegRows(sched, segments.map((segment, index) => ({
             time: `#${index + 1}`,
             frames: (() => {
@@ -4136,9 +4182,8 @@ app.registerExtension({
         const origQueuePrompt = api.queuePrompt;
         api.queuePrompt = async function (index, prompt, ...rest) {
             try {
-                const nodes = app.graph?._nodes || [];
                 const batchBusy = !!activeSession && (activeSession.isRunning || activeSession.isPreparing);
-                const schedNode = nodes.find((n) => n?.type === SCHEDULER_NODE_TYPE) || null;
+                const schedNode = findSchedulerNode(prompt?.output || {});
                 const loaderNode = schedNode;
                 // 局部执行与编辑器加载画面不启动批处理；分段节点在提交内才拦截。
                 const out = prompt?.output || {};
@@ -4250,6 +4295,11 @@ app.registerExtension({
                 // 清理旧端口及重建 DOM 控件可能触发尺寸重算，保存载入前的目标尺寸。
                 const savedSize = Array.from(arguments[0]?.size || this.size || []);
                 const r = origSchedConfigure?.apply(this, arguments);
+                // 旧工作流可能保存了上一轮最后执行的段号和批次。
+                for (const widget of this.widgets || []) {
+                    if (widget.name === "当前段") widget.value = 0;
+                    if (widget.name === "缓存批次" || widget.name === "段表") widget.value = "";
+                }
                 try {
                     const info = arguments[0];
                     const values = Array.isArray(info?.widgets_values) ? info.widgets_values : [];
@@ -4271,25 +4321,7 @@ app.registerExtension({
                     // 输出端口名取 output_name（显示名，与 out.name 对应）；
                     // nodeData.output 是类型名（IMAGE/AUDIO…），拿它当白名单会把输出全剪光
                     pruneLegacyOutputs(this, new Set(nodeData.output_name || nodeData.output || []));
-                    // 从段表控件重建节点上的分段行（基础信息；时间/状态由批处理流程镜像更新），
-                    // 避免切换工作流标签（节点实例重建）后节点上一片空白
-                    const tableW = (this.widgets || []).find((x) => x?.name === "段表");
-                    const table = String(tableW?.value || "").trim();
-                    if (table) {
-                        this._xzgSegRows = table.split(",").map((part, i) => {
-                            const seg = part.split(":").map((n) => Math.floor(Number(n) || 0));
-                            if (seg.length !== 2 || seg[1] <= seg[0]) return null;
-                            return {
-                                time: `#${i + 1}`,
-                                frames: `${seg[1] - seg[0]} 帧 ${seg[0]}-${seg[1] - 1}`,
-                                status: "",
-                                color: "#888",
-                            };
-                        }).filter(Boolean);
-                    } else {
-                        this._xzgSegRows = [];
-                    }
-                    xzgRenderSegRows(this);
+                    clearSchedulerRows(this);
                 } catch (e) { /* ignore */ }
                 if (savedSize.length === 2 && savedSize.every(v => Number.isFinite(v) && v > 0)) {
                     this.setSize?.([

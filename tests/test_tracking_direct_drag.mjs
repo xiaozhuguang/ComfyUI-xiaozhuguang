@@ -8,7 +8,7 @@ function harness(manual,frame=5) {
     const state={manualKeyframes:manual,frames:Array(11),fillEdges:true,frameIdx:frame,trackId:1,image:{},mode:'manual',shapeSelected:true,tool:'rect'};
     const handlers={}; let writes=0;
     const wrapper={addEventListener:(key,fn)=>handlers[key]=fn,setPointerCapture(){}};
-    const ctx=vm.createContext({state,canvasWrapper:wrapper,canvas:{getBoundingClientRect:()=>({width:1000,height:1000})},
+    const ctx=vm.createContext({state,suppressPreviewContextMenuUntil:0,canvasWrapper:wrapper,canvas:{getBoundingClientRect:()=>({width:1000,height:1000})},
         previewScrub:null,curveHoverPointer:null,curveAltDown:false,_solo:false,CONTROL_HIT_RADIUS:15,CURVE_CONTROL_HIT_RADIUS:10,controlScreenScale:()=>1,
         calcLayout:()=>({imgW:100,imgH:100}),toImg:e=>({x:e.x*100,y:e.y*100}),
         stopPlay(){},refreshTrackBtns(){},refreshToolBtn(){},updateCurveCursor(){},redraw(){},drawActiveOverlay(){},clearBrushOverlay(){},
@@ -26,6 +26,28 @@ function harness(manual,frame=5) {
     const event=(x,y)=>({x,y,button:0,pointerId:1,altKey:false});
     return {state,handlers,event,visible:ctx.visible,controls:ctx.controls,upgrade:ctx.upgrade,writes:()=>writes};
 }
+
+test('tracking pins can be added outside the box, corrected, and deleted per frame', () => {
+    const rect = {x1:.2,y1:.2,x2:.6,y2:.6};
+    const h = harness({1:{5:[rect]}});
+    const click = (x,y,button=0) => ({...h.event(x,y),shiftKey:true,button,preventDefault(){},stopPropagation(){}});
+    h.handlers.pointerdown(click(.8,.3));
+    h.handlers.pointerup(click(.8,.3));
+    const frames = h.state.trackingPins[1];
+    assert.equal(frames[5].points[0][0], .8);
+    h.state.frameIdx = 6;
+    frames[6] = {points:[[.7,.3,0]]};
+    h.handlers.pointerdown({...click(.7,.3),shiftKey:false});
+    h.handlers.pointermove(h.event(.65,.35));
+    h.handlers.pointerup(h.event(.65,.35));
+    assert.deepEqual(Array.from(frames[6].points[0]), [.65,.35,2]);
+    assert.equal(frames[6].manual, true);
+    h.handlers.pointerdown(click(.65,.35,2));
+    assert.equal(frames[6], undefined);
+    assert.equal(frames[5].points.length, 1);
+    assert.equal(h.writes(), 3);
+    assert.equal(h.state.manualKeyframes[1][6], undefined);
+});
 
 test('blank clicks do not start a draft over a tracked or interpolated curve', () => {
     const curve = [[.2,.2],[.5,.2],[.35,.5]].map(([x,y]) => ({x,y,in:{x,y},out:{x,y}}));

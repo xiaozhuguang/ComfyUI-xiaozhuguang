@@ -174,13 +174,20 @@ function createViewer(node) {
   const reference = mediaElement("video");
   reference.preload = "auto";
   referencePane.screen.append(reference);
+  const still = mediaElement("canvas");
+  const stillContext = still.getContext("2d");
+  if (stillContext) {
+    reference.style.display = "none";
+    referencePane.screen.append(still);
+  }
   let info;
   let referenceUrl;
   let preview;
   let frameRequest = 0;
   let sequence;
   let displayedFrame;
-  let soughtTime;
+  let pending;
+  let paintedTime;
   let frameIndex = 0;
   let frameInterval = 0;
   let nextFrameAt = 0;
@@ -283,21 +290,49 @@ function createViewer(node) {
     }
     const frame = sequence[frameIndex];
     if (frame !== displayedFrame) {
-      preview.src = "data:image/jpeg;base64," + frame.image;
+      // Keep the previous pair visible until both decoders have the new frame.
+      let started = now;
+      if (referenceUrl && !reference.error && stillContext) {
+        if (pending?.frame !== frame) {
+          const image = mediaElement("img");
+          image.src = "data:image/jpeg;base64," + frame.image;
+          const job = pending = { frame, image, started: now, decoded: !image.decode };
+          image.decode?.().then(() => { job.decoded = true; }, () => { job.failed = true; });
+        }
+        if (pending.failed) {
+          if (sequence.length > 1) frameIndex = (frameIndex + 1) % sequence.length;
+          return;
+        }
+        started = pending.started;
+        if (reference.seeking || reference.readyState < 2 || !Number.isFinite(reference.duration)) return;
+        // Seek inside the frame, away from rounded MP4 timestamp boundaries.
+        const half = info.fps > 0 ? 0.5 / info.fps : 0;
+        const target = Math.min(frame.time + half, Math.max(0, reference.duration - (half || 0.001)));
+        if (Math.abs(reference.currentTime - target) > 0.001 && pending.target !== target) {
+          pending.target = target;
+          reference.currentTime = target;
+          return;
+        }
+        if (!pending.decoded || !pending.image.complete || !pending.image.naturalWidth) return;
+        if (paintedTime !== target) {
+          if (still.width !== reference.videoWidth) still.width = reference.videoWidth;
+          if (still.height !== reference.videoHeight) still.height = reference.videoHeight;
+          stillContext.drawImage(reference, 0, 0);
+          paintedTime = target;
+        }
+        preview.remove();
+        preview = pending.image;
+        previewPane.screen.append(preview);
+      } else {
+        preview.src = "data:image/jpeg;base64," + frame.image;
+      }
+      pending = undefined;
       displayedFrame = frame;
       const next = sequence[frameIndex + 1];
       // No artificial 100ms floor: the sampling density decides the pacing, and the last
       // frame reuses the previous interval so looping does not add a visible hold.
       if (next) frameInterval = Math.max(16, (next.time - frame.time) * 1000);
-      nextFrameAt = now + (frameInterval || 200);
-    }
-    if (referenceUrl && !reference.error && !reference.seeking
-      && reference.readyState >= 1 && Number.isFinite(reference.duration)) {
-      const target = Math.min(frame.time, Math.max(0, reference.duration - 0.001));
-      if (soughtTime !== target && Math.abs(reference.currentTime - target) > 0.001) {
-        soughtTime = target;
-        reference.currentTime = target;
-      }
+      nextFrameAt = started + (frameInterval || 200);
     }
   }
 
@@ -307,11 +342,14 @@ function createViewer(node) {
   }
 
   function clearPreview() {
+    pending = undefined;
     preview?.remove();
     preview = undefined;
   }
 
   reference.addEventListener("error", () => {
+    stillContext?.clearRect(0, 0, still.width, still.height);
+    paintedTime = undefined;
     referencePane.screen.title = xzgT("无法播放参考画面", "Unable to play the reference");
   });
 
@@ -322,7 +360,8 @@ function createViewer(node) {
       info = value;
       if (!frameRequest) frameRequest = requestAnimationFrame(tick);
       if (url !== referenceUrl) {
-        soughtTime = undefined;
+        pending = displayedFrame = paintedTime = undefined;
+        stillContext?.clearRect(0, 0, still.width, still.height);
         referenceUrl = url;
         referencePane.pane.style.display = url ? "grid" : "none";
         panes.style.gridTemplateColumns = url ? "repeat(2,minmax(0,1fr))" : "minmax(0,1fr)";
