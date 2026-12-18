@@ -328,6 +328,18 @@ test('an interpolated curve can become a draggable keyframe without losing its h
     assert.equal(a[0].x,.1);assert.ok(Math.abs(b[0].x-.3)<1e-9);
 });
 
+test('a rectangle keeps its full width while moving partially and fully off screen', () => {
+    const box = {x1:.6,y1:.2,x2:.9,y2:.6};
+    const h = harness({1:{5:[box]}});
+    h.handlers.pointerdown(h.event(.75,.4));
+    h.handlers.pointermove(h.event(.95,.4));
+    assert.ok(Math.abs(box.x2 - 1.1) < 1e-9);
+    h.handlers.pointermove(h.event(1.3,.4));
+    h.handlers.pointerup(h.event(1.3,.4));
+    assert.ok(box.x1 > 1);
+    assert.ok(Math.abs(box.x2 - box.x1 - .3) < 1e-9);
+});
+
 test('a dashed rectangle corner can resize directly into a keyframe',()=>{
     const a={x1:.1,y1:.1,x2:.4,y2:.4};const h=harness({1:{0:[a]}});
     h.handlers.pointerdown(h.event(.4,.4));h.handlers.pointermove(h.event(.6,.55));h.handlers.pointerup(h.event(.6,.55));

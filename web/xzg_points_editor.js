@@ -2293,7 +2293,19 @@ function wm_ensureViewer(node) {
             const highlight = "#00ffff";
             bctx.lineJoin = "round";
             bctx.lineCap = "round";
-            // All saved and interpolated outlines use the screen-resolution overlay.
+            const videoBounds = new Path2D();
+            const videoX = cr.left - or.left, videoY = cr.top - or.top;
+            videoBounds.rect(videoX, videoY, cr.width, cr.height);
+            const strokeMask = () => {
+                bctx.save();
+                bctx.clip(videoBounds);
+                bctx.stroke();
+                // 只补画遮罩内部的视频边框，保留曲线多次出入画面的交点。
+                bctx.clip("evenodd");
+                bctx.lineWidth *= 2;
+                bctx.strokeRect(videoX, videoY, cr.width, cr.height);
+                bctx.restore();
+            };
             // Keep image pixels separate so zoom never enlarges a rasterized outline.
             if (hasTracks) {
                 bctx.save();
@@ -2322,7 +2334,7 @@ function wm_ensureViewer(node) {
                             const [x,y]=pos({x:r.x1,y:r.y1});
                             bctx.rect(x,y,(r.x2-r.x1)*cr.width,(r.y2-r.y1)*cr.height);
                         }
-                        bctx.stroke();
+                        strokeMask();
                     }
                 }
                 const area = state.trackingAreas?.[state.trackId]?.[state.frameIdx];
@@ -2360,7 +2372,8 @@ function wm_ensureViewer(node) {
                     bctx.bezierCurveTo(...pos(a.out), ...pos(b.in), ...pos(b));
                 }
                 if (closed) bctx.closePath();
-                bctx.stroke();
+                if (closed) strokeMask();
+                else bctx.stroke();
                 if (showCurveCornerGuides()) {
                     bctx.strokeStyle = "#467aff";
                     bctx.setLineDash([5 * lineScale, 4 * lineScale]);
@@ -2462,7 +2475,7 @@ function wm_ensureViewer(node) {
                 }
             }
             if (hasRect) {
-                // 方框实时预览：跟随鼠标、不钳制（黑边内也显示）；松手提交时才钳制到视频外边缘
+                // 仅裁剪预览，保留画外坐标用于插值。
                 const iw = canvas.width || 1, ih = canvas.height || 1;
                 const rx1 = Math.min(state.drawing.x1, state.drawing.x2) / iw;
                 const ry1 = Math.min(state.drawing.y1, state.drawing.y2) / ih;
@@ -2470,8 +2483,10 @@ function wm_ensureViewer(node) {
                 const ry2 = Math.max(state.drawing.y1, state.drawing.y2) / ih;
                 bctx.strokeStyle = cc;
                 bctx.setLineDash([]);
-                bctx.strokeRect(cr.left - or.left + rx1 * cr.width, cr.top - or.top + ry1 * cr.height,
+                bctx.beginPath();
+                bctx.rect(cr.left - or.left + rx1 * cr.width, cr.top - or.top + ry1 * cr.height,
                     (rx2 - rx1) * cr.width, (ry2 - ry1) * cr.height);
+                strokeMask();
                 bctx.setLineDash([]);
             }
             if (showPins) {
@@ -4091,7 +4106,6 @@ function wm_ensureViewer(node) {
                             keys: target.keys,
                             cursor: target.cursor,
                             start: p,
-                            grabOffset: target.keys.length ? null : {x:p.x-region.x1, y:p.y-region.y1},
                             original: {...region},
                         };
                         refreshTrackBtns();
@@ -4124,7 +4138,6 @@ function wm_ensureViewer(node) {
                         if (!r.poly && !curve) {
                             if (target) state.rectDrag={
                                 region:r, keys:target.keys, cursor:target.cursor, start:p,
-                                grabOffset: target.keys.length ? null : {x:p.x-r.x1, y:p.y-r.y1},
                                 original:{...r},
                             };
                         }
@@ -4144,7 +4157,7 @@ function wm_ensureViewer(node) {
                 if (visible && !visible.curve && !visible.poly && (state.tool !== 'brush' || state.globalEdit)) {
                     const L = calcLayout(), p = {x: c.x / L.imgW, y: c.y / L.imgH};
                     state.shapeSelected = true;
-                    state.rectDrag = {region: null, keys: [], cursor: 'move', start: p, grabOffset: null,
+                    state.rectDrag = {region: null, keys: [], cursor: 'move', start: p,
                         original: {...visible}, pendingPromote: true};
                     updateCurveCursor(); redraw(); return;
                 }
@@ -4227,7 +4240,7 @@ function wm_ensureViewer(node) {
                     const L = calcLayout();
                     const p = {x: c.x / L.imgW, y: c.y / L.imgH};
                     state.shapeSelected = true;
-                    state.rectDrag = {region, keys: [], cursor: 'move', start: p, grabOffset: null, original: {...region}};
+                    state.rectDrag = {region, keys: [], cursor: 'move', start: p, original: {...region}};
                     updateCurveCursor(); redraw(); return;
                 }
                 return;
@@ -4280,46 +4293,30 @@ function wm_ensureViewer(node) {
                     drag.pendingPromote = false;
                 }
                 if (!keys.length) {
-                    const pointer = {x:c.x/L.imgW, y:c.y/L.imgH};
-                    // 纯多边形轮廓没有 x1..y2 字段：用包围盒钳制，再整体平移顶点
-                    const purePoly = original.poly?.length && !Number.isFinite(original.x1);
-                    let bx1 = original.x1, by1 = original.y1, bx2 = original.x2, by2 = original.y2;
-                    if (purePoly) {
-                        bx1 = Infinity; by1 = Infinity; bx2 = -Infinity; by2 = -Infinity;
-                        for (const [x, y] of original.poly) {
-                            bx1 = Math.min(bx1, x); by1 = Math.min(by1, y);
-                            bx2 = Math.max(bx2, x); by2 = Math.max(by2, y);
-                        }
+                    if (Number.isFinite(original.x1)) {
+                        region.x1 = original.x1 + dx;
+                        region.x2 = original.x2 + dx;
+                        region.y1 = original.y1 + dy;
+                        region.y2 = original.y2 + dy;
                     }
-                    const boxW = bx2 - bx1, boxH = by2 - by1;
-                    const offset = drag.grabOffset || {x:start.x-bx1, y:start.y-by1};
-                    const moveX = Math.max(0, Math.min(Math.max(0, 1-boxW), pointer.x-offset.x));
-                    const moveY = Math.max(0, Math.min(Math.max(0, 1-boxH), pointer.y-offset.y));
-                    const shiftX = moveX - bx1, shiftY = moveY - by1;
-                    if (!purePoly) {
-                        region.x1=moveX; region.x2=moveX+boxW;
-                        region.y1=moveY; region.y2=moveY+boxH;
-                    }
-                    if (original.poly?.length) region.poly = original.poly.map(([x, y]) => [x + shiftX, y + shiftY]);
+                    if (original.poly?.length) region.poly = original.poly.map(([x,y]) => [x+dx, y+dy]);
                 } else if (e.altKey) {
                     const cx = (original.x1 + original.x2) / 2;
                     const cy = (original.y1 + original.y2) / 2;
                     const xKey = keys.find(key => key[0] === 'x');
                     const yKey = keys.find(key => key[0] === 'y');
-                    const maxX = Math.min(cx, 1 - cx) * L.imgW;
-                    const maxY = Math.min(cy, 1 - cy) * L.imgH;
                     // Alt 拖动角点：以矩形中心对称缩放（不再有 Shift 等比锁定）
                     const halfWidth = xKey ? Math.max(1, (original[xKey] + dx - cx) * L.imgW * (xKey === 'x1' ? -1 : 1))
                         : (original.x2 - original.x1) * L.imgW / 2;
                     const halfHeight = yKey ? Math.max(1, (original[yKey] + dy - cy) * L.imgH * (yKey === 'y1' ? -1 : 1))
                         : (original.y2 - original.y1) * L.imgH / 2;
-                    const rx = Math.min(halfWidth, maxX) / L.imgW;
-                    const ry = Math.min(halfHeight, maxY) / L.imgH;
+                    const rx = halfWidth / L.imgW;
+                    const ry = halfHeight / L.imgH;
                     Object.assign(region, {x1: cx - rx, x2: cx + rx, y1: cy - ry, y2: cy + ry});
                 } else {
                     Object.assign(region, original);
                     for (const key of keys) {
-                        region[key] = Math.max(0, Math.min(1, original[key] + (key[0]==='x' ? dx : dy)));
+                        region[key] = original[key] + (key[0] === 'x' ? dx : dy);
                     }
                 }
                 redraw(); return;
@@ -4461,11 +4458,14 @@ function wm_ensureViewer(node) {
             updateDrawingRect(e);
             const L = calcLayout();
             const r = {
-                x1: Math.max(0, Math.min(1, Math.min(state.drawing.x1, state.drawing.x2) / L.imgW)),
-                y1: Math.max(0, Math.min(1, Math.min(state.drawing.y1, state.drawing.y2) / L.imgH)),
-                x2: Math.max(0, Math.min(1, Math.max(state.drawing.x1, state.drawing.x2) / L.imgW)),
-                y2: Math.max(0, Math.min(1, Math.max(state.drawing.y1, state.drawing.y2) / L.imgH)),
+                x1: Math.min(state.drawing.x1, state.drawing.x2) / L.imgW,
+                y1: Math.min(state.drawing.y1, state.drawing.y2) / L.imgH,
+                x2: Math.max(state.drawing.x1, state.drawing.x2) / L.imgW,
+                y2: Math.max(state.drawing.y1, state.drawing.y2) / L.imgH,
             };
+            if (state.trackingAreaDraft || state.mode !== "manual") {
+                for (const edge of Object.keys(r)) r[edge] = Math.max(0, Math.min(1, r[edge]));
+            }
             state.drawing = null;
             clearBrushOverlay();
             if (state.trackingAreaDraft) {
