@@ -554,7 +554,7 @@
       "mmproj": { "name": "视觉模型" },
       "context_length": { "name": "上下文长度" },
       "gpu_layers": { "name": "GPU层数" },
-      "vram_profile": { "name": "显存配置" }
+      "context_preset": { "name": "上下文长度预设" }
     },
     "outputs": {
       "0": { "name": "Qwen模型" }

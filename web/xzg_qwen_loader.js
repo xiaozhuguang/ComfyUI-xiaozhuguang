@@ -1,47 +1,40 @@
 import { app } from "../../scripts/app.js";
 
-const CONTEXT_BY_PROFILE = { "24GB": 8192, "48GB": 32768 };
-
 app.registerExtension({
-    name: "xiaozhuguang.qwenLoaderVramProfile",
+    name: "xiaozhuguang.qwenContextPreset",
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== "XiaozhuguangQwenModelLoader") return;
-
-        function syncContext(node, reset) {
-            const profile = node.widgets?.find(w => w.name === "vram_profile");
-            const context = node.widgets?.find(w => w.name === "context_length");
-            const limit = CONTEXT_BY_PROFILE[profile?.value];
-            if (!context || !limit) return;
-            if (reset || Number(context.value) > limit) {
-                context.value = limit;
-                context.callback?.call(context, limit, node);
-                node.setDirtyCanvas?.(true, true);
-            }
-        }
-
-        const onNodeCreated = nodeType.prototype.onNodeCreated;
+        const created = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
-            const result = onNodeCreated?.apply(this, arguments);
-            const profile = this.widgets?.find(w => w.name === "vram_profile");
-            if (profile) {
-                const callback = profile.callback;
-                const node = this;
-                profile.callback = function (value, ...args) {
-                    const result = callback?.call(this, value, ...args);
-                    profile.value = value;
-                    syncContext(node, true);
-                    return result;
-                };
-            }
-            syncContext(this, true);
+            const result = created?.apply(this, arguments);
+            const node = this;
+            const preset = node.widgets?.find(w => w.name === "context_preset");
+            const context = node.widgets?.find(w => w.name === "context_length");
+            if (!preset || !context) return result;
+            const callback = preset.callback;
+            preset.callback = function (value, ...args) {
+                const previous = callback?.call(this, value, ...args);
+                const length = Number(String(value).split(" · ")[1]);
+                if (Number.isInteger(length) && !node.graph?.configuring) {
+                    context.value = length;
+                    context.callback?.call(context, length, node);
+                    node.setDirtyCanvas?.(true, true);
+                }
+                return previous;
+            };
             return result;
         };
 
-        const onConfigure = nodeType.prototype.onConfigure;
+        // Older workflows stored the VRAM profile in this widget slot.
+        const configured = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function () {
-            const result = onConfigure?.apply(this, arguments);
-            // Preserve saved custom context lengths within the selected profile's cap.
-            syncContext(this, false);
+            const result = configured?.apply(this, arguments);
+            const preset = this.widgets?.find(w => w.name === "context_preset");
+            const context = this.widgets?.find(w => w.name === "context_length");
+            if (preset && context && ["24GB", "48GB"].includes(preset.value)) {
+                preset.value = context.value <= 8192 ? "低 · 8192"
+                    : context.value <= 16384 ? "中 · 16384" : "高 · 32768";
+            }
             return result;
         };
     },

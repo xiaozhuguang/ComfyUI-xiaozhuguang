@@ -668,8 +668,8 @@ class XiaozhuguangQwenModelLoader:
                 ),
                 "context_length": (
                     "INT",
-                    {"default": 8192, "min": 1024, "max": 327680, "step": 256,
-                     "tooltip": "上下文长度（KV cache 显存占用与长度成正比，显存不足时降低）/ Context length"},
+                    {"default": 16384, "min": 1024, "max": 32768, "step": 256,
+                     "tooltip": "默认 16384，最高 32768。长度越大，显存占用越高。/ Context length"},
                 ),
                 "gpu_layers": (
                     "INT",
@@ -678,14 +678,11 @@ class XiaozhuguangQwenModelLoader:
                 ),
             },
             "optional": {
-                "vram_profile": (
-                    ["24GB", "48GB"],
-                    {"default": "24GB", "tooltip": "24GB：上下文最高8192；48GB：最高32768。GPU层数为-1时，按档位预算和实际空闲显存中较小值分配。/ VRAM profile; context cap 8192 / 32768"},
+                "context_preset": (
+                    ["低 · 8192", "中 · 16384", "高 · 32768"],
+                    {"default": "中 · 16384", "tooltip": "切换预设会更新上方的上下文长度。可继续手动调整，加载时以上方数值为准。"},
                 ),
             },
-            "hidden": {
-                "enable_thinking": ("BOOLEAN", {"default": False}),
-            }
         }
 
     RETURN_TYPES = ("BSAI_QWEN_MODEL",)
@@ -693,7 +690,7 @@ class XiaozhuguangQwenModelLoader:
     FUNCTION = "load"
     CATEGORY = "小珠光/提示词"
 
-    def load(self, model_family, model_file, mmproj, context_length, gpu_layers, enable_thinking=False, vram_profile="24GB"):
+    def load(self, model_family, model_file, mmproj, context_length, gpu_layers, context_preset=None):
         if model_file.startswith("(将模型放入"):
             raise RuntimeError(
                 "未找到模型文件。请将 .gguf 模型放入 ComfyUI/models/LLM/ 并重启。"
@@ -706,23 +703,15 @@ class XiaozhuguangQwenModelLoader:
                     "请在 'mmproj' 选项中选择对应的视觉投影文件。"
                 )
 
-        if vram_profile not in ("24GB", "48GB"):
-            raise ValueError(f"未知显存配置：{vram_profile}")
-        context_cap = 8192 if vram_profile == "24GB" else 32768
-        effective_context = min(int(context_length), context_cap)
-        print(
-            f"[小珠光 ModelLoader] 显存配置={vram_profile}，"
-            f"上下文={effective_context}（请求={context_length}，档位上限={context_cap}）",
-            flush=True,
-        )
+        effective_context = min(int(context_length), 32768)
         config = {
             "family": model_family,
             "model": model_file,
             "mmproj": mmproj,
-            "think": bool(enable_thinking),
+            "think": False,
             "n_ctx": effective_context,
             "n_gpu_layers": int(gpu_layers),
-            "vram_budget_gb": 24 if vram_profile == "24GB" else 48,
+            "vram_budget_gb": 24 if effective_context <= 8192 else 48,
         }
         model = _XZG_QwenStorage.load(config)
         return (model,)

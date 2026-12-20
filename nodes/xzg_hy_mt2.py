@@ -14,12 +14,24 @@ LANGUAGES = (
     "Telugu", "Marathi", "Hebrew", "Bengali", "Tamil", "Ukrainian", "Tibetan",
     "Kazakh", "Mongolian", "Uyghur",
 )
-STYLES = (
-    "Default", "AI Prompt / Visual Tags", "Daily Conversational", "Formal Business",
-    "Literary & Novel", "Anime & ACG", "Cinematic & Visual Arts", "Scholarly & Academic",
-    "Popular Science", "Marketing Copy", "News & Media", "Video Subtitles",
-    "Legal & Contract", "Ancient / Poetic",
-)
+# Keep UI labels out of the source position after a colon in Hy-MT2 prompts.
+STYLE_HINTS = {
+    "Default": "",
+    "AI Prompt / Visual Tags": "using concise image tags and preserving punctuation, weights and order",
+    "Daily Conversational": "in natural everyday speech",
+    "Formal Business": "in formal business language",
+    "Literary & Novel": "in literary prose",
+    "Anime & ACG": "using anime and gaming terminology",
+    "Cinematic & Visual Arts": "using cinematic and visual arts terminology",
+    "Scholarly & Academic": "in academic language",
+    "Popular Science": "in accessible scientific language",
+    "Marketing Copy": "in persuasive marketing language",
+    "News & Media": "in journalistic prose",
+    "Video Subtitles": "as concise subtitles",
+    "Legal & Contract": "in precise legal language",
+    "Ancient / Poetic": "in classical poetic language",
+}
+STYLES = tuple(STYLE_HINTS)
 PRESETS = {
     f"Hy-MT2-{size}-{quant}.gguf ({disk_size} GB)": (
         f"tencent/Hy-MT2-{size}-GGUF",
@@ -89,9 +101,9 @@ class HyMT2Translator:
         target = translate_to
         if target == "Auto":
             target = "English" if re.search(r"[\u3400-\u9fff]", text) else "Chinese"
-        instruction = f"Translate the following text into {target}. Return only the translation."
-        if translate_style != "Default":
-            instruction += f" Use this translation style: {translate_style}."
+        hint = STYLE_HINTS.get(translate_style)
+        modifier = f", {hint}" if hint else ""
+        instruction = f"Translate the following text into {target}{modifier}. Return only the translation."
         try:
             chunks = [text[index:index + 2000] for index in range(0, len(text), 2000)]
             results = []

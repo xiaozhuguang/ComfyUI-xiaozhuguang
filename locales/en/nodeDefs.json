@@ -532,7 +532,7 @@
       "mmproj": { "name": "MMProj" },
       "context_length": { "name": "Context Length" },
       "gpu_layers": { "name": "GPU Layers" },
-      "vram_profile": { "name": "VRAM Profile" }
+      "context_preset": { "name": "Context Length Preset" }
     },
     "outputs": {
       "0": { "name": "Qwen Model" }

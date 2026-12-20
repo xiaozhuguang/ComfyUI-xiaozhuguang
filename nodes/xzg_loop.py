@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import logging
 
 import torch
 from comfy_execution.graph_utils import ExecutionBlocker, GraphBuilder, is_link
@@ -32,6 +33,27 @@ class _Iteration:
     products: tuple | None = None
     graph_root: str | None = None
     extra: tuple = (None,) * len(EXTRA_CHANNELS)
+    start_id: str = ""
+
+
+def _progress(iteration, done, status):
+    # Dynamic step IDs change every round. Keep the original subgraph path.
+    try:
+        from server import PromptServer
+        server = PromptServer.instance
+        server.send_sync("xzg.loop.progress", {
+            "prompt_id": server.last_prompt_id,
+            "start": iteration.start_id,
+            "total": iteration.total,
+            "done": done,
+            "status": status,
+            "unit": "次" if iteration.mode == REPEAT else (
+                "张" if iteration.items and isinstance(iteration.items[0], torch.Tensor)
+                and iteration.items[0].ndim in (3, 4) else "项"
+            ),
+        }, server.client_id)
+    except Exception:
+        logging.getLogger(__name__).debug("Loop progress unavailable", exc_info=True)
 
 
 def _items(values):
@@ -97,7 +119,9 @@ class XiaozhuguangLoopStart:
                 total = _single(count, "次数", 3)
             initial = None if mode == EACH else _single(state, "本轮输入")
             extra = tuple(_single(channels.get(f"state_{i}"), f"输入数据 {i}") for i in EXTRA_CHANNELS)
-            iteration = _Iteration(mode, total, elements, 0, initial, extra=extra)
+            iteration = _Iteration(mode, total, elements, 0, initial, extra=extra,
+                                   start_id=str(unique_id[0]))
+            _progress(iteration, 0, "running" if total else "done")
         else:
             iteration = _iteration[0]
         element = iteration.items[iteration.index] if iteration.items else None
@@ -255,6 +279,8 @@ class XiaozhuguangLoopEnd:
 
         completed = iteration.index + 1
         stopped = stop is not None and _single(stop, "现在停止？")
+        status = "done" if completed >= iteration.total else "stopped" if stopped else "running"
+        _progress(iteration, completed, status)
         if completed >= iteration.total or stopped:
             chunks = []
             while products is not None:
@@ -263,10 +289,8 @@ class XiaozhuguangLoopEnd:
             result = [value for chunk in reversed(chunks) for value in chunk] if iteration.mode == EACH else [state]
             return result, *extra
 
-        next_iteration = _Iteration(
-            iteration.mode, iteration.total, iteration.items, completed, state,
-            products, iteration.graph_root or end_id, extra,
-        )
+        next_iteration = replace(iteration, index=completed, state=state, products=products,
+                                 graph_root=iteration.graph_root or end_id, extra=extra)
         return _clone_round(dynprompt, start_id, end_id, next_iteration)
 
 

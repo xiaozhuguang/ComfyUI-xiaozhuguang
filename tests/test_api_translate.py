@@ -20,6 +20,22 @@ with patch.dict(sys.modules, {package.__name__: package, "folder_paths": folder_
 
 
 class TranslationTest(unittest.TestCase):
+    def test_gguf_style_label_is_not_sent_as_source(self):
+        translator = m.HyMT2Translator()
+        translator.model = "local"
+        translator.llm = types.SimpleNamespace(create_chat_completion=None)
+        with patch.object(translator.llm, "create_chat_completion") as chat:
+            chat.return_value = {"choices": [{"message": {"content": "日落"}}]}
+            for style in ("Default", "AI Prompt / Visual Tags", "Formal Business"):
+                translator.translate("local", style, "Auto", "sunset", False)
+                prompt = chat.call_args.kwargs["messages"][0]["content"]
+                self.assertNotIn(style, prompt)
+                self.assertTrue(prompt.endswith("\n\nsunset"))
+                if style == "Default":
+                    self.assertEqual(prompt, "Translate the following text into Chinese. Return only the translation.\n\nsunset")
+                elif style == "AI Prompt / Visual Tags":
+                    self.assertIn("image tags", prompt)
+
     def test_same_resolved_inputs_reuse_translation_and_seed_refreshes(self):
         node = m.XiaozhuguangAPITranslate()
         with patch.object(m.requests, "post") as post:
