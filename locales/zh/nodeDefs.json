@@ -31,8 +31,36 @@
       "stop": { "name": "停止条件" }
     }
   },
+  "XiaozhuguangLocalTranslate": {
+    "display_name": "小珠光本地翻译",
+    "inputs": {
+      "gguf_model": {
+        "name": "GGUF 模型"
+      },
+      "text": {
+        "name": "原文"
+      },
+      "seed": {
+        "name": "种子"
+      },
+      "gguf_style": {
+        "name": "GGUF 翻译风格"
+      },
+      "gguf_target": {
+        "name": "GGUF 目标语言"
+      },
+      "gguf_unload": {
+        "name": "GGUF 翻译后卸载模型"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "译文"
+      }
+    }
+  },
   "XiaozhuguangAPITranslate": {
-    "display_name": "小珠光翻译",
+    "display_name": "小珠光翻译（旧版）",
     "inputs": {
       "provider": { "name": "翻译服务" },
       "gguf_model": { "name": "GGUF 模型" },
@@ -583,8 +611,43 @@
       "2": { "name": "裁剪遮罩" }
     }
   },
+  "XiaozhuguangATBCV2": {
+    "display_name": "小珠光 ·视频跟踪裁剪",
+    "inputs": {
+      "image": { "name": "图像" },
+      "mask": { "name": "遮罩" },
+      "Box_grow_factor": { "name": "扩展倍数" },
+      "kilopixels": { "name": "千像素" },
+      "divisible_by": { "name": "整除数" },
+      "ratio": { "name": "比例" },
+      "enable_crop": { "name": "开启裁剪" },
+      "position_smoothing_frames": { "name": "位置防抖" },
+      "scale_smoothing_frames": { "name": "缩放防抖" },
+      "margin_percent": { "name": "边距比例（%）" },
+      "contour_smoothing_radius": { "name": "轮廓防抖" },
+      "fill_color": { "name": "填充颜色" },
+      "sum_mask": { "name": "遮罩求和" }
+    },
+    "outputs": {
+      "0": { "name": "裁剪图像" },
+      "1": { "name": "裁剪框" },
+      "2": { "name": "裁剪遮罩" }
+    }
+  },
   "XiaozhuguangATR": {
     "display_name": "ATR · 高级",
+    "inputs": {
+      "original_image": { "name": "原始图像" },
+      "processed_image": { "name": "处理图像" },
+      "crop_box": { "name": "裁剪框" },
+      "mask": { "name": "遮罩" }
+    },
+    "outputs": {
+      "0": { "name": "还原图像" }
+    }
+  },
+  "XiaozhuguangATRV2": {
+    "display_name": "小珠光视频回贴",
     "inputs": {
       "original_image": { "name": "原始图像" },
       "processed_image": { "name": "处理图像" },

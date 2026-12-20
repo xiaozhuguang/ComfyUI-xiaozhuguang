@@ -1,10 +1,67 @@
 import { app } from "../../scripts/app.js";
 import { xzgT } from "./xzg_i18n.js";
 
+function simplify(info) {
+    const values = info.widgets_values;
+    if (Array.isArray(values) && values.length > 1) {
+        info.widgets_values = [values[1]];
+    }
+    if (info.inputs) {
+        info.inputs = info.inputs.filter(input =>
+            ["image", "mask", "kilopixels"].includes(input.name));
+    }
+    delete info.xzg_margin_percent;
+    delete info.xzg_smoothing_frames;
+    delete info.xzg_zero_off;
+}
+
+function migrateGraph(graph) {
+    const targets = new Map();
+    for (const node of graph.nodes ?? []) {
+        if (node.type !== "XiaozhuguangATBC") continue;
+        simplify(node);
+        targets.set(node.id, node.inputs ?? []);
+    }
+    const removed = new Set();
+    if (targets.size && Array.isArray(graph.links)) {
+        graph.links = graph.links.filter(link => {
+            if (!link) return true;
+            const inputs = targets.get(link.target_id ?? link[3]);
+            if (!inputs) return true;
+            const id = link.id ?? link[0];
+            const slot = inputs.findIndex(input => input.link === id);
+            if (slot < 0) {
+                removed.add(id);
+                return false;
+            }
+            if (Array.isArray(link)) link[4] = slot;
+            else link.target_slot = slot;
+            return true;
+        });
+    }
+    if (removed.size) {
+        for (const node of graph.nodes) {
+            for (const output of node.outputs ?? []) {
+                if (output.links) output.links = output.links.filter(id => !removed.has(id));
+            }
+        }
+    }
+    for (const sub of graph.definitions?.subgraphs ?? []) migrateGraph(sub);
+}
+
 app.registerExtension({
     name: "xiaozhuguang.atbcCropToggle",
+    beforeConfigureGraph: migrateGraph,
     beforeRegisterNodeDef(nodeType, nodeData) {
-        if (nodeData.name !== "XiaozhuguangATBC") return;
+        if (nodeData.name === "XiaozhuguangATBC") {
+            const configure = nodeType.prototype.configure;
+            nodeType.prototype.configure = function(info, ...args) {
+                simplify(info);
+                return configure.call(this, info, ...args);
+            };
+            return;
+        }
+        if (nodeData.name !== "XiaozhuguangATBCV2") return;
         const smoothingWidgets = ["position_smoothing_frames", "scale_smoothing_frames"];
         const defaultFillColor = nodeData.input?.optional?.fill_color?.[1]?.default ?? "#FFFFFF";
         const needsDefaultFillColor = value => typeof value !== "string" || value.trim() === "1";

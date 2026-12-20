@@ -123,7 +123,7 @@ class AutoRatioTest(unittest.TestCase):
 
     def test_free_ratio_and_32_alignment(self):
         node = module.XiaozhuguangATBC()
-        self.assertEqual(node.INPUT_TYPES()["optional"]["divisible_by"][1]["default"], 32)
+        self.assertEqual(module.XiaozhuguangATBCV2.INPUT_TYPES()["optional"]["divisible_by"][1]["default"], 32)
         image = torch.zeros(1, 240, 400, 3)
         mask = torch.zeros(1, 240, 400)
         mask[:, 50:150, 50:300] = 1

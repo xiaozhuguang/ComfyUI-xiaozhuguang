@@ -277,8 +277,8 @@ from .nodes.xzg_qwen_loader import XiaozhuguangQwenModelLoader
 from .nodes.xzg_qwen_image21_encode import XiaozhuguangTextEncodeQwenImage21
 from .nodes.xzg_minimax_h3_reference import XiaozhuguangMiniMaxH3ReferenceToVideo
 from .nodes.xzg_string_to_number import XiaozhuguangStringToNumber
-from .nodes.xzg_atbc import XiaozhuguangATBC
-from .nodes.xzg_atr import XiaozhuguangATR
+from .nodes.xzg_atbc import XiaozhuguangATBC, XiaozhuguangATBCV2
+from .nodes.xzg_atr import XiaozhuguangATR, XiaozhuguangATRV2
 from .nodes.xzg_image_crop import XiaozhuguangImageCrop
 from .nodes.xzg_image_restore import XiaozhuguangImageRestore
 from .nodes.xzg_face_align import XiaozhuguangFaceAlign
@@ -298,7 +298,7 @@ from .nodes.xzg_batch_image_getter import (
 )
 from .nodes.xzg_big_display import XiaozhuguangBigDisplay
 from .nodes.xzg_memory_cleanup import XiaozhuguangMemoryCleanup
-from .nodes.xzg_api_translate import XiaozhuguangAPITranslate
+from .nodes.xzg_api_translate import XiaozhuguangAPITranslate, XiaozhuguangLocalTranslate
 from .nodes.xzg_mask_invert import XiaozhuguangMaskInvert
 from .nodes.xzg_image_mask_convert import XiaozhuguangImageMaskConvert
 from .nodes.xzg_yolo_mask import XiaozhuguangYoloMask
@@ -1442,6 +1442,7 @@ class XZGExecuteSelected:
 NODE_CLASS_MAPPINGS = {
     "XZGExecuteSelected": XZGExecuteSelected,
     "XiaozhuguangAPITranslate": XiaozhuguangAPITranslate,
+    "XiaozhuguangLocalTranslate": XiaozhuguangLocalTranslate,
     "XiaozhuguangPointsEditor": XiaozhuguangPointsEditor,
     "XZGPointsEditorLoadPreview": XZGPointsEditorLoadPreview,
     "XiaozhuguangSelector": XiaozhuguangSelector,
@@ -1489,7 +1490,9 @@ NODE_CLASS_MAPPINGS = {
     "XiaozhuguangMiniMaxH3ReferenceToVideo": XiaozhuguangMiniMaxH3ReferenceToVideo,
     "XiaozhuguangStringToNumber": XiaozhuguangStringToNumber,
     "XiaozhuguangATBC": XiaozhuguangATBC,
+    "XiaozhuguangATBCV2": XiaozhuguangATBCV2,
     "XiaozhuguangATR": XiaozhuguangATR,
+    "XiaozhuguangATRV2": XiaozhuguangATRV2,
     "XiaozhuguangImageCrop": XiaozhuguangImageCrop,
     "XiaozhuguangImageRestore": XiaozhuguangImageRestore,
     "XiaozhuguangFaceAlign": XiaozhuguangFaceAlign,
@@ -1524,7 +1527,8 @@ NODE_CLASS_MAPPINGS = {
 NODE_CLASS_MAPPINGS.update({k: v[0] for k, v in _AUDIODIT_NODES.items()})
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "XiaozhuguangAPITranslate": "小珠光翻译",
+    "XiaozhuguangAPITranslate": "小珠光翻译（旧版）",
+    "XiaozhuguangLocalTranslate": "小珠光本地翻译",
     "XiaozhuguangSelector": "小珠光选择器-化神级",
     "XiaozhuguangBooleanSelector": "小珠光布尔",
     "XiaozhuguangTextEncodeQwenImage21": "Text Encode Qwen Image 2.1-xzg",
@@ -1570,7 +1574,9 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "XiaozhuguangNinimaxH3PromptNoSkill": "小珠光提示词",
     "XiaozhuguangQwenModelLoader": "小珠光 Qwen Model Loader",
     "XiaozhuguangATBC": "ATBC · 高级",
+    "XiaozhuguangATBCV2": "小珠光 ·视频跟踪裁剪",
     "XiaozhuguangATR": "ATR · 高级",
+    "XiaozhuguangATRV2": "小珠光视频回贴",
     "XiaozhuguangImageCrop": "小珠光图像裁剪",
     "XiaozhuguangImageRestore": "小珠光 图像回贴",
     "XiaozhuguangFaceAlign": "小珠光 Face Align (人脸对齐)",

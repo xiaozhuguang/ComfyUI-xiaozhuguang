@@ -17,7 +17,7 @@ def _smoothing_sigma(frames):
     return (0.0, 0.35, 0.425)[frames] if 0 <= frames < 3 else frames / 6
 
 
-class XiaozhuguangATBC:
+class XiaozhuguangATBCV2:
     CATEGORY = "小珠光/其他"
     DEPRECATED = True
     DESCRIPTION = "根据mask裁剪图像区域并调整大小"
@@ -1016,10 +1016,32 @@ class XiaozhuguangATBC:
         return (output_image, crop_info_batch, output_mask)
 
 
+class XiaozhuguangATBC(XiaozhuguangATBCV2):
+    DEPRECATED = False
+    FUNCTION = "crop_fixed"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        schema = super().INPUT_TYPES()
+        schema["optional"] = {k: schema["optional"][k] for k in ("mask", "kilopixels")}
+        return schema
+
+    def crop_fixed(self, image, mask=None, kilopixels=1000.0, **_ignored):
+        # Saved API prompts may still supply the retired controls.
+        return self.crop_and_resize(
+            image, mask=mask, kilopixels=kilopixels, Box_grow_factor=1.1,
+            divisible_by=32, ratio="auto", enable_crop=True, fill_color="#000000",
+            sum_mask=False, margin_percent=60.0, position_smoothing_frames=10,
+            scale_smoothing_frames=10, contour_smoothing_radius=3,
+        )
+
+
 NODE_CLASS_MAPPINGS = {
     "XiaozhuguangATBC": XiaozhuguangATBC,
+    "XiaozhuguangATBCV2": XiaozhuguangATBCV2,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "XiaozhuguangATBC": "ATBC · 高级",
+    "XiaozhuguangATBCV2": "小珠光 ·视频跟踪裁剪",
 }

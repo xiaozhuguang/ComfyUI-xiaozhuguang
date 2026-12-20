@@ -20,6 +20,16 @@ with patch.dict(sys.modules, {package.__name__: package, "folder_paths": folder_
 
 
 class TranslationTest(unittest.TestCase):
+    def test_local_node_model_first_and_no_api(self):
+        node = m.XiaozhuguangLocalTranslate()
+        fields = node.INPUT_TYPES()["required"]
+        self.assertEqual(list(fields), ["gguf_model", "text", "seed", "gguf_style", "gguf_target", "gguf_unload"])
+        model = fields["gguf_model"][1]["default"]
+        with patch.object(m, "HyMT2Translator") as factory, patch.object(m.requests, "post") as post:
+            factory.return_value.translate.return_value = ("你好",)
+            self.assertEqual(getattr(node, node.FUNCTION)(model, "Hello", 0, "Default", "Chinese", True), ("你好",))
+            post.assert_not_called()
+
     def test_gguf_style_label_is_not_sent_as_source(self):
         translator = m.HyMT2Translator()
         translator.model = "local"
@@ -86,7 +96,10 @@ class TranslationTest(unittest.TestCase):
                 }), \
                 patch.object(m, "HyMT2Translator", return_value=translator) as factory, \
                 patch.object(m.requests, "post") as post:
-            self.assertEqual(node.INPUT_TYPES()["optional"]["gguf_model"][0], ["Hy-MT2.gguf"])
+            inputs = node.INPUT_TYPES()
+            self.assertTrue(inputs["required"]["api_url"][1]["socketless"])
+            self.assertFalse(inputs["required"]["text"][1].get("socketless"))
+            self.assertEqual(inputs["optional"]["gguf_model"][0], ["Hy-MT2.gguf"])
             result = node.translate("Hello", "", "", "", "English", provider=m.GGUF_PROVIDER,
                                     gguf_target="Japanese", gguf_unload=True)
             self.assertEqual(result, ("こんにちは",))

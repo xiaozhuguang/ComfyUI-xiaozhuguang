@@ -7,11 +7,24 @@ const PRESETS = {
 const GGUF_PROVIDER = "Hy-MT2 (GGUF)";
 const API_WIDGETS = new Set(["api_key", "model", "target_language", "instructions", "timeout"]);
 
+function removeUnusedUrlInputs(node) {
+    // Workflows and pasted nodes can restore widget sockets independently.
+    for (let i = (node.inputs?.length ?? 0) - 1; i >= 0; i--) {
+        const input = node.inputs[i];
+        if (input.link != null) continue;
+        if (input.name === "api_url" || input.widget?.name === "api_url") {
+            node.removeInput(i);
+        }
+    }
+}
+
 function updateMode(node, provider, resize) {
     const gguf = provider === GGUF_PROVIDER;
     const previousHeight = resize ? node.computeSize()[1] : 0;
     for (const widget of node.widgets) {
-        if (widget.name === "api_url") {
+        if (widget.name === "provider") {
+            if (!resize) widget.hidden = gguf;
+        } else if (widget.name === "api_url") {
             widget.hidden = true;
         } else if (API_WIDGETS.has(widget.name)) {
             widget.hidden = gguf;
@@ -42,14 +55,41 @@ function applyPreset(node, provider, resetModel) {
 
 app.registerExtension({
     name: "xiaozhuguang.api_translate.presets",
+    loadedGraphNode(node) {
+        if ((node.comfyClass || node.type) !== "XiaozhuguangAPITranslate") return;
+        removeUnusedUrlInputs(node);
+    },
     nodeCreated(node) {
         if ((node.comfyClass || node.type) !== "XiaozhuguangAPITranslate") return;
+        // Defer until ComfyUI has finished registering widget inputs and links.
+        const scheduleCleanup = () => requestAnimationFrame(() => removeUnusedUrlInputs(node));
+        scheduleCleanup();
         const provider = node.widgets?.find(item => item.name === "provider");
         const apiKey = node.widgets?.find(item => item.name === "api_key");
         if (!provider || !apiKey || provider._xzgTranslatePresetInstalled) return;
         provider._xzgTranslatePresetInstalled = true;
+        // Hidden widgets still have LiteGraph sockets near the title bar.
+        // Keep slot indices stable for saved workflows and existing links.
+        const hiddenInput = input => {
+            const name = input?.widget?.name ?? input?.name;
+            return node.widgets.some(widget => widget.name === name && widget.hidden);
+        };
+        const hitTest = node.getSlotInPosition;
+        if (hitTest) {
+            node.getSlotInPosition = function (...args) {
+                const hit = hitTest.apply(this, args);
+                return hit?.input && hiddenInput(hit.input) ? null : hit;
+            };
+        }
+        const connect = node.onConnectInput;
+        node.onConnectInput = function (slot, ...args) {
+            if (hiddenInput(this.inputs?.[slot])) return false;
+            return connect?.call(this, slot, ...args) ?? true;
+        };
         const widgets = [...node.widgets];
-        const ordered = [provider, apiKey, ...widgets.filter(widget => widget !== provider && widget !== apiKey)];
+        const model = widgets.find(widget => widget.name === "gguf_model");
+        const first = [model, provider, apiKey].filter(Boolean);
+        const ordered = [...first, ...widgets.filter(widget => !first.includes(widget))];
         const toOriginal = ordered.map(widget => widgets.indexOf(widget));
         node.widgets.splice(0, widgets.length, ...ordered);
 
@@ -63,7 +103,9 @@ app.registerExtension({
                     ...values.slice(widgets.length),
                 ] };
             }
-            return configureWidgets.call(this, info, ...args);
+            const result = configureWidgets.call(this, info, ...args);
+            scheduleCleanup();
+            return result;
         };
         const serialize = node.onSerialize;
         node.onSerialize = function (info, ...args) {
@@ -91,6 +133,9 @@ app.registerExtension({
         const configure = node.onConfigure;
         node.onConfigure = function (...args) {
             const result = configure?.apply(this, args);
+            if (provider.value === GGUF_PROVIDER && ["小珠光翻译", "小珠光翻译（旧版）"].includes(this.title)) {
+                this.title = "小珠光本地翻译";
+            }
             // Older workflows can restore the retired original-text output.
             if (this.outputs?.length > 1) this.removeOutput(1);
             lastApiProvider = PRESETS[provider.value] ? provider.value : undefined;

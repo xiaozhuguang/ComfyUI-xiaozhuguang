@@ -9,7 +9,7 @@ import cv2
 from PIL import Image
 
 
-class XiaozhuguangATR:
+class XiaozhuguangATRV2:
     CATEGORY = "小珠光/其他"
     DEPRECATED = True
     DESCRIPTION = "将处理后的图像粘贴回原图。接缝处理区域输出以红色显示当前接缝轮廓和羽化带，以蓝线显示相同羽化设置下遮罩扩张为0的参考接缝；重合时优先显示蓝线，不标示颜色修正范围。"
@@ -989,10 +989,39 @@ class XiaozhuguangATR:
         return restored_np
 
 
+class XiaozhuguangATR(XiaozhuguangATRV2):
+    DEPRECATED = False
+    DESCRIPTION = "将处理后的图像回贴到原图，自动匹配边缘颜色。"
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("restored_image",)
+    FUNCTION = "restore_fixed"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "original_image": ("IMAGE",),
+                "processed_image": ("IMAGE",),
+                "crop_box": ("CROPBOX",),
+            },
+            "optional": {"mask": ("MASK",)},
+        }
+
+    def restore_fixed(self, original_image, processed_image, crop_box, mask=None, **_ignored):
+        restored, _ = self.restore_image(
+            original_image, processed_image, crop_box, mask=mask,
+            edge_color_match=True, color_match_strength=1.0,
+            color_temporal_smooth=0.8, seam_preview=False,
+        )
+        return (restored,)
+
+
 NODE_CLASS_MAPPINGS = {
     "XiaozhuguangATR": XiaozhuguangATR,
+    "XiaozhuguangATRV2": XiaozhuguangATRV2,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "XiaozhuguangATR": "ATR · 高级",
+    "XiaozhuguangATRV2": "小珠光视频回贴",
 }

@@ -28,11 +28,12 @@ def completion_url(address):
 
 
 class XiaozhuguangAPITranslate:
+    DEPRECATED = True
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
             "text": ("STRING", {"multiline": True, "default": ""}),
-            "api_url": ("STRING", {"default": "https://api.openai.com/v1",
+            "api_url": ("STRING", {"default": "https://api.openai.com/v1", "socketless": True,
                                    "tooltip": "填写服务商的 API 基础地址（含 /v1 等路径），也可填写完整 /chat/completions 地址。"}),
             "api_key": ("STRING", {"default": "", "tooltip": "API 密钥；本地免密服务可留空。此字段会随工作流保存，分享前请清空。"}),
             "model": ("STRING", {"default": "", "tooltip": "预设服务可留空使用默认模型；也可填写账户可用的模型 ID。"}),
@@ -150,3 +151,28 @@ class XiaozhuguangAPITranslate:
         except (KeyError, IndexError, TypeError, ValueError):
             raise RuntimeError("翻译 API 未返回有效译文，请检查模型是否支持 Chat Completions。") from None
         return (content.strip(),)
+
+
+class XiaozhuguangLocalTranslate(XiaozhuguangAPITranslate):
+    DEPRECATED = False
+    FUNCTION = "translate_local"
+    DESCRIPTION = "使用 Hy-MT2 GGUF 本地翻译。首次运行官方预设可能下载模型，需要兼容的 llama-cpp-python。"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        legacy = super().INPUT_TYPES()
+        return {"required": {
+            "gguf_model": legacy["optional"]["gguf_model"],
+            "text": legacy["required"]["text"],
+            "seed": legacy["optional"]["seed"],
+            "gguf_style": legacy["optional"]["gguf_style"],
+            "gguf_target": legacy["optional"]["gguf_target"],
+            "gguf_unload": legacy["optional"]["gguf_unload"],
+        }}
+
+    def translate_local(self, gguf_model, text, seed, gguf_style, gguf_target, gguf_unload):
+        return super().translate(
+            text, "", "", "", "", provider=GGUF_PROVIDER, seed=seed,
+            gguf_model=gguf_model, gguf_style=gguf_style, gguf_target=gguf_target,
+            gguf_unload=gguf_unload,
+        )

@@ -1,19 +1,25 @@
 @echo off
-setlocal
-cd /d "%~dp0"
+setlocal DisableDelayedExpansion
+cd /d "%~dp0" || exit /b 1
+if not exist "dist\" mkdir "dist"
+if not exist "dist\" exit /b 1
+set "GIT_TERMINAL_PROMPT=0"
+call :package <nul >"dist\package-release.log" 2>&1
+exit /b %errorlevel%
 
-where git >nul 2>&1
+:package
+echo [%date% %time%] Packaging started.
+where git.exe >nul 2>&1
 if errorlevel 1 (
     echo Git is required. Run this script from the plugin's Git checkout.
-    pause
     exit /b 1
 )
 
-powershell.exe -NoLogo -NoProfile -Command ^
+powershell.exe -NoLogo -NoProfile -NonInteractive -Command ^
     "$ErrorActionPreference = 'Stop';" ^
     "if (-not (Test-Path -LiteralPath '.git')) { throw 'Run this from the plugin Git checkout.' };" ^
     "[Console]::OutputEncoding = [Text.Encoding]::UTF8;" ^
-    "$files = @(git -c core.quotepath=false ls-files --cached --others --exclude-standard);" ^
+    "$files = @(git.exe --no-pager -c core.quotepath=false ls-files --cached --others --exclude-standard);" ^
     "if ($LASTEXITCODE -ne 0) { throw 'Git could not list the release files.' };" ^
     "$files = @($files | Sort-Object -Unique | Where-Object {" ^
     "  $_ -notmatch '^(docs/|dist/|build/|work/|tmp[0-9a-z_]{8}/|package-release\.bat$)' -and" ^
@@ -38,12 +44,22 @@ powershell.exe -NoLogo -NoProfile -Command ^
     "      [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $PWD.Path $file), ('ComfyUI-xiaozhuguang/' + $file), [IO.Compression.CompressionLevel]::Optimal) | Out-Null" ^
     "    }" ^
     "  } finally { $zip.Dispose() };" ^
-    "  if ([IO.File]::Exists($zipPath)) { [IO.File]::Replace($tempPath, $zipPath, $backupPath); [IO.File]::Delete($backupPath) }" ^
-    "  else { [IO.File]::Move($tempPath, $zipPath) }" ^
+    "  $check = [IO.Compression.ZipFile]::OpenRead($tempPath);" ^
+    "  try { if ($check.Entries.Count -ne $files.Count) { throw 'Incomplete ZIP archive.' } } finally { $check.Dispose() };" ^
+    "  for ($attempt = 1; ; $attempt++) {" ^
+    "    try {" ^
+    "      if ([IO.File]::Exists($zipPath)) { [IO.File]::Replace($tempPath, $zipPath, $backupPath) }" ^
+    "      else { [IO.File]::Move($tempPath, $zipPath) };" ^
+    "      break" ^
+    "    } catch [System.IO.IOException] {" ^
+    "      if ($attempt -ge 5) { throw }; Start-Sleep -Milliseconds 500" ^
+    "    }" ^
+    "  };" ^
+    "  [IO.File]::Delete($backupPath);" ^
     "} finally { [IO.File]::Delete($tempPath) };" ^
     "Write-Host ('Created: ' + $zipPath);"
 
 set "package_result=%errorlevel%"
 if not "%package_result%"=="0" echo Packaging failed.
-pause
+echo [%date% %time%] Exit code %package_result%
 exit /b %package_result%

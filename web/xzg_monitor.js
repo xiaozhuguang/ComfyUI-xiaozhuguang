@@ -6,6 +6,7 @@ import { cloudLoad, cloudSave } from "./xzg_cloud_store.js";
 import { xzgT } from "./xzg_i18n.js";
 import { updateVramState } from "./xzg_vram.js";
 import { showRunAnalysisPicker } from "./xzg_monitor_analysis.js";
+import { addConnectionHighlightItem } from "./xzg_isolated_nodes.js";
 import { orbAppearanceCss } from "./lib/xzg_orb_appearance.mjs";
 
 /**
@@ -3082,10 +3083,17 @@ function showThemeContextMenu(btn) {
   closeThemeContextMenu();
   const menu = document.createElement("div");
   menu.style.cssText = "position:fixed;z-index:2000002;min-width:190px;padding:5px;background:var(--comfy-menu-bg,#252525);color:var(--fg-color,#ddd);border:1px solid var(--border-color,#555);border-radius:7px;box-shadow:0 8px 24px #0009;font:13px Arial,'Microsoft YaHei',sans-serif";
-  const addItem = (label, callback) => {
+  const addItem = (label, callback, disabled = false) => {
     const item = document.createElement("div");
     item.textContent = label;
     item.style.cssText = "padding:9px 11px;border-radius:4px;cursor:pointer;white-space:nowrap";
+    if (disabled) {
+      item.style.opacity = "0.5";
+      item.style.cursor = "default";
+      item.setAttribute("aria-disabled", "true");
+      menu.appendChild(item);
+      return;
+    }
     item.addEventListener("mouseenter", () => { item.style.background = "rgba(255,255,255,.1)"; });
     item.addEventListener("mouseleave", () => { item.style.background = "transparent"; });
     item.addEventListener("click", (event) => {
@@ -3096,6 +3104,7 @@ function showThemeContextMenu(btn) {
     menu.appendChild(item);
   };
   addItem(xzgT("设置 - 小珠光", "Settings - Xiaozhuguang"), () => openXiaozhuguangSettings());
+  addConnectionHighlightItem(addItem);
   addItem(xzgT("导入导出配置", "Import / Export Config"), () => {
     const panel = window.XZGThemePanel;
     if (panel?.openConfigTransferDialog) panel.openConfigTransferDialog();

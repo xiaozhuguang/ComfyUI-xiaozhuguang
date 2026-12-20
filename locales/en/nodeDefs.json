@@ -11,8 +11,36 @@
       "0": { "name": "model" }
     }
   },
+  "XiaozhuguangLocalTranslate": {
+    "display_name": "Xiaozhuguang Local Translate",
+    "inputs": {
+      "gguf_model": {
+        "name": "GGUF Model"
+      },
+      "text": {
+        "name": "Text"
+      },
+      "seed": {
+        "name": "Seed"
+      },
+      "gguf_style": {
+        "name": "GGUF Translation Style"
+      },
+      "gguf_target": {
+        "name": "GGUF Target Language"
+      },
+      "gguf_unload": {
+        "name": "Unload GGUF After Run"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Translation"
+      }
+    }
+  },
   "XiaozhuguangAPITranslate": {
-    "display_name": "Xiaozhuguang Translate",
+    "display_name": "Xiaozhuguang Translate (Legacy)",
     "inputs": {
       "provider": { "name": "Provider" },
       "gguf_model": { "name": "GGUF Model" },
@@ -562,8 +590,44 @@
       "2": { "name": "cropped mask" }
     }
   },
+  "XiaozhuguangATBCV2": {
+    "display_name": "ATBC Tracking Crop",
+    "inputs": {
+      "margin_percent": { "name": "Margin (%)" },
+      "image": { "name": "image" },
+      "mask": { "name": "Mask" },
+      "Box_grow_factor": { "name": "box grow factor" },
+      "Box_grow_pixels": { "name": "pixel expansion" },
+      "kilopixels": { "name": "kilopixels" },
+      "divisible_by": { "name": "divisible by" },
+      "ratio": { "name": "ratio" },
+      "enable_crop": { "name": "enable crop" },
+      "position_smoothing_frames": { "name": "Position Smoothing" },
+      "scale_smoothing_frames": { "name": "Scale Smoothing" },
+      "contour_smoothing_radius": { "name": "Contour Smoothing" },
+      "fill_color": { "name": "fill color" },
+      "sum_mask": { "name": "sum mask" }
+    },
+    "outputs": {
+      "0": { "name": "cropped image" },
+      "1": { "name": "crop box" },
+      "2": { "name": "cropped mask" }
+    }
+  },
   "XiaozhuguangATR": {
     "display_name": "ATR (Advanced)",
+    "inputs": {
+      "original_image": { "name": "original image" },
+      "processed_image": { "name": "processed image" },
+      "crop_box": { "name": "crop box" },
+      "mask": { "name": "mask" }
+    },
+    "outputs": {
+      "0": { "name": "restored image" }
+    }
+  },
+  "XiaozhuguangATRV2": {
+    "display_name": "ATR Image Paste Back",
     "inputs": {
       "original_image": { "name": "original image" },
       "processed_image": { "name": "processed image" },
