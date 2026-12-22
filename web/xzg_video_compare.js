@@ -4,8 +4,9 @@ import { xzgT } from "./xzg_i18n.js";
 
 const viewers = new Set();
 const minScreenHeight = 150;
-const bottomPadding = 8;
-const minWidgetHeight = 315 + bottomPadding;
+const widgetMargin = 4;
+const minContentHeight = 315;
+const minWidgetHeight = minContentHeight + 2 * widgetMargin;
 const chartPadding = 8;
 const historyLimit = 48 * 1024 * 1024;
 
@@ -132,7 +133,7 @@ function makeCurve(label, axisLabel) {
 
 function createViewer(node) {
   const root = document.createElement("div");
-  root.style.cssText = `display:grid;grid-template-rows:minmax(min-content,1fr) auto;gap:8px;box-sizing:border-box;height:100%;min-height:${minWidgetHeight}px;padding-bottom:${bottomPadding}px;color:#ddd;font:12px sans-serif`;
+  root.style.cssText = `display:grid;grid-template-rows:minmax(0,1fr) auto;gap:8px;box-sizing:border-box;height:100%;min-height:${minContentHeight}px;color:#ddd;font:12px sans-serif`;
   const panes = document.createElement("div");
   panes.style.cssText = "display:grid;gap:8px";
   const referencePane = makePane(xzgT("参考画面", "Reference"));
@@ -162,11 +163,13 @@ function createViewer(node) {
     }
   }, { passive: false });
   const widget = node.addDOMWidget("xzg_compare", "xzg_compare", root, {
+    margin: widgetMargin,
     serialize: false,
     hideOnZoom: false,
     getMinHeight: () => minWidgetHeight,
     getHeight: () => "100%",
   });
+  // ComfyUI subtracts both margins from the DOM host height before laying out the grid.
   widget.computeLayoutSize = () => ({ minHeight: minWidgetHeight, minWidth: 0 });
   const [width, height] = node.computeSize();
   node.setSize([Math.max(540, width, node.size[0]), Math.max(height, node.size[1])]);
@@ -228,7 +231,11 @@ function createViewer(node) {
     ], live.total, step, lockedStep != null);
     const saved = history.get(step);
     const frameStep = saved ? step : latestFrameStep;
-    const previewLabel = xzgT("采样预览", "Sampling preview");
+    let previewLabel = xzgT("采样预览", "Sampling preview");
+    if (live.stage) {
+      const high = live.stage === "high" || (frameStep > 0 && frameStep <= live.stage_offset);
+      previewLabel += " · " + (high ? xzgT("高噪", "High noise") : xzgT("低噪", "Low noise"));
+    }
     previewPane.pane.firstElementChild.textContent = frameStep < 0 ? previewLabel
       : `${previewLabel} · ${xzgT("画面步", "Frame step")} ${frameStep}/${live.total}`;
     if (saved) previewPane.screen.title = "";
@@ -332,7 +339,8 @@ function createViewer(node) {
       // No artificial 100ms floor: the sampling density decides the pacing, and the last
       // frame reuses the previous interval so looping does not add a visible hold.
       if (next) frameInterval = Math.max(16, (next.time - frame.time) * 1000);
-      nextFrameAt = started + (frameInterval || 200);
+      // A backward seek can consume the entire first interval before either pane paints.
+      nextFrameAt = (frameIndex === 0 ? now : started) + (frameInterval || 200);
     }
   }
 
@@ -428,6 +436,30 @@ function createViewer(node) {
   };
 }
 
+function alignWanInputs(node) {
+  const labels = { model: "模型（单模型 / 高噪）", model_low: "低噪模型（可选）", reference_images: "参考图像",
+    output_fps: "帧率", tiny_vae: "预览解码器" };
+  const inputs = node.inputs ?? [];
+  const high = inputs.findIndex(slot => slot.name === "model");
+  const low = inputs.findIndex(slot => slot.name === "model_low");
+  // Old workflows serialized reference_images between the two model sockets.
+  if (high >= 0 && low > high + 1) {
+    const [slot] = inputs.splice(low, 1);
+    inputs.splice(high + 1, 0, slot);
+    for (let i = high + 1; i <= low; i++) {
+      const id = inputs[i].link;
+      if (id == null) continue;
+      const link = node.graph?.getLink?.(id) ?? node.graph?.links?.[id];
+      if (link && String(link.target_id) === String(node.id)) link.target_slot = i;
+    }
+  }
+  for (const item of [...inputs, ...(node.widgets ?? [])]) {
+    if (Object.hasOwn(labels, item.name)) item.label = labels[item.name];
+  }
+  if (node.outputs?.[0]) node.outputs[0].label = labels.model;
+  if (node.outputs?.[1]) node.outputs[1].label = labels.model_low;
+}
+
 app.registerExtension({
   name: "xiaozhuguang.video_compare",
   setup() {
@@ -442,10 +474,20 @@ app.registerExtension({
     });
   },
   beforeRegisterNodeDef(nodeType, nodeData) {
-    if (nodeData.name !== "XZGLiveVideoCompare") return;
+    if (!["XZGLiveVideoCompare", "XZGWanLiveVideoCompare"].includes(nodeData.name)) return;
     const { onNodeCreated, onExecuted, onRemoved } = nodeType.prototype;
+    const wan = nodeData.name === "XZGWanLiveVideoCompare";
+    if (wan) {
+      const { onConfigure } = nodeType.prototype;
+      nodeType.prototype.onConfigure = function (...args) {
+        const result = onConfigure?.apply(this, args);
+        alignWanInputs(this);
+        return result;
+      };
+    }
     nodeType.prototype.onNodeCreated = function (...args) {
       const result = onNodeCreated?.apply(this, args);
+      if (wan) alignWanInputs(this);
       this.xzgVideoCompare = createViewer(this);
       viewers.add(this.xzgVideoCompare);
       return result;

@@ -388,6 +388,35 @@ test('dragging a rectangle blends both sides without removing automatic results 
     assert.equal(frames[4].manual_transition, true);
 });
 
+for (const shape of ['curve', 'rectangle']) {
+    test(`a tracked ${shape} correction reaches the other manual keyframe across a long interval`, () => {
+        const makeRegion = () => {
+            if (shape === 'rectangle') return {x1:.2, y1:.2, x2:.6, y2:.6};
+            const poly = [[.2,.2], [.6,.2], [.4,.6]];
+            const curve = poly.map(([x,y]) => ({x,y,in:{x,y},out:{x,y}}));
+            return {curve, poly};
+        };
+        const h = harness({1:{0:[makeRegion()], 24:[makeRegion()]}}, 24);
+        h.state.frames = Array(25);
+        h.state.srcKey = 'video';
+        const frames = Object.fromEntries(Array.from({length:25}, (_, frame) => [frame, makeRegion()]));
+        h.state.autoTracking = {video_id:'video', tracks:{1:frames}};
+        const [x, y] = shape === 'curve' ? [.2,.2] : [.4,.4];
+        if (shape === 'curve') h.state.tool = 'brush';
+        h.handlers.pointerdown(h.event(x,y));
+        h.handlers.pointermove(h.event(x+.12,y));
+        h.handlers.pointerup(h.event(x+.12,y));
+        const left = frame => {
+            const region = h.visible(1, frame)[0];
+            return shape === 'curve' ? region.poly[0][0] : region.x1;
+        };
+        for (const frame of [0, 6, 12, 18, 24]) {
+            assert.ok(Math.abs(left(frame) - (.2 + .12 * frame / 24)) < 1e-9, `frame ${frame}`);
+        }
+        if (shape === 'curve') assert.equal(frames[12].poly[1][0], .6);
+    });
+}
+
 test('global rectangle resize changes all sizes without adding a keyframe', () => {
     const first = {x1:.1,y1:.1,x2:.4,y2:.4};
     const current = {x1:.5,y1:.5,x2:.8,y2:.8};

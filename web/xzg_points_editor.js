@@ -3042,6 +3042,13 @@ function wm_ensureViewer(node) {
                 region.poly = curvePoly(target);
             }
         };
+        const correctionSpan = (keys, start, direction, matches) => {
+            for (let frame = start + direction; frame >= 0 && frame < state.frames.length; frame += direction) {
+                const key = keys?.[frame]?.[0];
+                if (key) return matches(key) ? Math.abs(frame - start) : 12;
+            }
+            return 12;
+        };
         const saveCurve = (curve, original, drag) => {
             if (state.globalEdit && drag) {
                 clearGlobalEditPreview();
@@ -3058,12 +3065,14 @@ function wm_ensureViewer(node) {
             if (original?.length === curve.length && frames && !auto.external_tracks?.[tid]) {
                 const start = state.frameIdx;
                 for (const direction of [-1, 1]) {
-                    for (let distance = 1; distance < 12; distance++) {
+                    const span = correctionSpan(state.manualKeyframes[tid], start, direction,
+                        region => region.curve?.length === curve.length);
+                    for (let distance = 1; distance < span; distance++) {
                         const frame = start + direction * distance;
                         if (frame < 0 || frame >= state.frames.length || state.manualKeyframes[tid]?.[frame]?.length) break;
-                        const region = frames[state.sampleIdx[frame] ?? frame];
+                        const region = frames[state.sampleIdx?.[frame] ?? frame];
                         if (region?.curve?.length !== curve.length) break;
-                        const weight = 1 - distance / 12;
+                        const weight = 1 - distance / span;
                         region.curve.forEach((node, i) => {
                             const offset = (point, edited, base) => {
                                 point.x += (edited.x - base.x) * weight;
@@ -4548,8 +4557,9 @@ function wm_ensureViewer(node) {
             if (hasRect && changed && frames) {
                 const start = state.frameIdx;
                 const keys = state.manualKeyframes[track];
-                const transitionFrames = 12;
                 for (const direction of [-1, 1]) {
+                    const transitionFrames = correctionSpan(keys, start, direction,
+                        region => edges.every(edge => Number.isFinite(region[edge])));
                     const pending = [];
                     let anchor = null;
                     let distance = 0;

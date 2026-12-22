@@ -1621,7 +1621,8 @@ export class XiaozhuguangVideoPlayer {
             const startFrame = this._previewLoad ? 0 : Math.max(0, this._skipFrames || 0);
             const targetFrame = Math.max(0, Math.min(startFrame, Math.max(0, decoder.frameCount - 1)));
             if (typeof decoder.renderFrameAwait === "function") {
-                await decoder.renderFrameAwait(targetFrame, this._canvas);
+                const painted = await decoder.renderFrameAwait(targetFrame, this._canvas);
+                if (painted === false) throw new Error("视频首帧未绘制");
             } else {
                 await decoder.renderFrame(targetFrame, this._canvas, true);
             }

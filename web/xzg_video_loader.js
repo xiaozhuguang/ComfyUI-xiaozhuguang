@@ -1684,16 +1684,47 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
     let _finishRestorePreview = null;
     let _restoreFadePending = false;
     let _restorePreviewTimer = null;
+    let _restoreRetryTimer = null;
+    const _selectedVideoUrl = () => getVideoUrl(node.widgets?.find(w => w.name === "视频")?.value);
+    const _selectedVideoValue = () => node.widgets?.find(w => w.name === "视频")?.value;
+    // 空选（「（不加载视频）」）时恢复内置占位 logo 视频：后端空选/文件丢失执行时用的就是
+    // assets/default_reference.mp4（首次执行会复制到 input/xzg_fallback_reference.mp4）。
+    // 工作流切换恢复预览时加载同一文件，保持占位视频不消失（而非退回"双击上传视频"空态）。
+    // 文件尚不存在（从未执行过）时 /view 404 → 解码失败 → 播放器自动回退占位文字，无副作用。
+    const _NO_VIDEO_VALUE = "（不加载视频）";
+    const _FALLBACK_INPUT_NAME = "xzg_fallback_reference.mp4";
+    const _fallbackPreviewUrl = () =>
+        `/view?filename=${_FALLBACK_INPUT_NAME}&type=input&rand=${Math.random()}`;
+    const _isFallbackPreviewSrc = (src) =>
+        typeof src === "string" && src.includes(`filename=${_FALLBACK_INPUT_NAME}`);
 
     const _scheduleVideoPreviewRestore = () => {
         clearTimeout(_restorePreviewTimer);
+        clearTimeout(_restoreRetryTimer);
         // 工作流的控件值可能晚于节点创建恢复，必须在配置完成后读取。
         _restorePreviewTimer = setTimeout(() => {
             _restorePreviewTimer = null;
             if (player?._destroyed) return;
-            const value = node.widgets?.find(w => w.name === "视频")?.value;
+            const value = _selectedVideoValue();
+            const url = _selectedVideoUrl();
+            // 空选（「（不加载视频）」）→ 恢复内置占位 logo 视频，与后端空选执行（兜底视频）预览一致；
+            // 真正的空值（下拉尚未填充）→ 保持空态，等 combo 填充后由重试恢复。
+            const restoreUrl = url || (value === _NO_VIDEO_VALUE ? _fallbackPreviewUrl() : "");
             _isPreviewLoaded = false;
-            _restoreVideoPreviewInQueue(getVideoUrl(value));
+            _restoreVideoPreviewInQueue(restoreUrl);
+            if (!url) {
+                // Some workflow imports populate the combo after onConfigure without a callback.
+                const delays = [150, 500, 1500];
+                const check = () => {
+                    if (!player || player._destroyed) return;
+                    // 占位 logo 视频不算"已有真实源"：真实视频晚到时仍要换成真实视频
+                    if (player.src && !_isFallbackPreviewSrc(player.src)) return;
+                    const late = _selectedVideoUrl();
+                    if (late) _restoreVideoPreviewInQueue(late);
+                    else if (delays.length) _restoreRetryTimer = setTimeout(check, delays.shift());
+                };
+                _restoreRetryTimer = setTimeout(check, delays.shift());
+            }
         }, 0);
     };
 
@@ -1709,6 +1740,7 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
 
     const _cancelRestorePreview = () => {
         clearTimeout(_restorePreviewTimer);
+        clearTimeout(_restoreRetryTimer);
         _restoreRequestToken++;
         _finishRestorePreview?.();
     };
@@ -1723,11 +1755,12 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
             widget.callback?.(widget.value);
         }
         fileInput.value = "";
-        player.load("");
+        // 空选时显示内置占位 logo 视频（与后端空选执行一致），而非"双击上传视频"空态
+        player.load(_fallbackPreviewUrl());
         node.setDirtyCanvas?.(true, true);
     };
 
-    const _restoreVideoPreviewInQueue = (url) => {
+    const _restoreVideoPreviewInQueue = (url, retry = true) => {
         // 配置恢复可能重复触发；先释放旧任务，避免等待其首帧或超时。
         _finishRestorePreview?.();
         const token = ++_restoreRequestToken;
@@ -1739,12 +1772,22 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
         }
         _xzgEnqueueVideoRestore(() => new Promise((resolve) => {
             let completed = false;
-            const finish = () => {
+            const finish = (failed = false) => {
                 if (completed) return;
                 completed = true;
                 clearTimeout(timeout);
                 if (_finishRestorePreview === finish) _finishRestorePreview = null;
                 resolve();
+                if (failed && retry && token === _restoreRequestToken) {
+                    _restoreRetryTimer = setTimeout(() => {
+                        if (token !== _restoreRequestToken || !player || player._destroyed ||
+                            player.src !== url) return;
+                        const fresh = _selectedVideoUrl();
+                        // getVideoUrl appends a new cache buster on every call.
+                        if (!fresh || fresh.split("&rand=")[0] !== url.split("&rand=")[0]) return;
+                        _restoreVideoPreviewInQueue(fresh, false);
+                    }, 800);
+                }
             };
             // 解码异常或不支持时也不能让一个节点永久卡住整个恢复队列。
             const timeout = setTimeout(finish, 20000);
@@ -1833,7 +1876,7 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
                 _uploadLoadingActive = false;
                 showUploadProgress(false);
             }
-            _finishRestorePreview?.();
+            _finishRestorePreview?.(true);
         },
     });
         node._xzgVideoPlayer = player;
@@ -1852,18 +1895,12 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
         node._xzgSetVideoLoaderMode = (lm) => {
             if (_lastBuiltLm === !!lm) return;
             _lastBuiltLm = !!lm;
-            const vw = node.widgets?.find((w) => w.name === "视频");
-            const url = vw?.value ? getVideoUrl(vw.value) : "";
+            _cancelRestorePreview();
             try { player?.destroy?.(); } catch (_e) {}
             _isPreviewLoaded = false;
             _createPlayer();
             playerContainer.appendChild(hintText);
-            if (url) {
-                requestAnimationFrame(() => {
-                    player.setPreviewLoaded(false);
-                    player.load(url);
-                });
-            }
+            _scheduleVideoPreviewRestore();
             node.setDirtyCanvas?.(true, true);
         };
     }
@@ -2108,7 +2145,19 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
 
     // 预览的背景和悬浮工具栏都留在内层，外层顶部保持透明，
     // 避免 DOM 预览盖住上一行按钮画布的下边框。
-    const previewHost = document.createElement("div");
+    // A cached workflow can reattach the same DOM widget without onConfigure.
+    const dynamicMode = typeof isLM === "function";
+    const hostTag = "xzg-video-preview-host";
+    if (dynamicMode && !customElements.get(hostTag)) {
+        customElements.define(hostTag, class extends HTMLElement {
+            connectedCallback() {
+                queueMicrotask(() => {
+                    if (this.isConnected) this.restorePlayer?.();
+                });
+            }
+        });
+    }
+    const previewHost = document.createElement(dynamicMode ? hostTag : "div");
     previewHost.className = "xzg-video-preview-host";
     previewHost.style.cssText = `width:100%;height:100%;min-width:0;min-height:0;box-sizing:border-box;padding-top:${VIDEO_PREVIEW_TOP_GAP}px;overflow:hidden;pointer-events:none;`;
     // Nodes 2.0（Vue）：DOM widget 会同时被 grid 宿主（WidgetDOM 的 *:flex-1 拉伸）
@@ -2130,10 +2179,37 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
     previewHost.appendChild(playerContainer);
     node._xzgVideoPreviewHost = previewHost;
     node._xzgVideoPreviewContainer = playerContainer;
+    if (dynamicMode) {
+        previewHost.style.display = "block";
+        previewHost.restorePlayer = () => {
+            if (!node.graph) return;
+            const rebuild = player._destroyed;
+            if (rebuild) {
+                _cancelRestorePreview();
+                if (!fileInput.isConnected) document.body.appendChild(fileInput);
+                _createPlayer();
+                playerContainer.appendChild(hintText);
+                modeSettings?.addEventListener?.("Comfy.VueNodes.Enabled.change", onVideoModeChanged);
+            }
+            const selected = _selectedVideoUrl();
+            const noVideoSelected = _selectedVideoValue() === _NO_VIDEO_VALUE;
+            const missing = !player.src || player._placeholder?.style.display === "flex";
+            if (rebuild || ((selected || noVideoSelected) && missing && !player._previewLoad && !_finishRestorePreview
+                && _restorePreviewTimer == null)) _scheduleVideoPreviewRestore();
+            if (!selected && !noVideoSelected && !player.src && player._placeholder) {
+                player._placeholder.style.display = "flex";
+                playerContainer.style.opacity = "1";
+            }
+            player.resize();
+        };
+    }
     const previewWidget = node.addDOMWidget(VIDEO_PREVIEW_WIDGET_NAME, "video", previewHost, {
         hideOnZoom: false,
         getValue() { return player._currentFile || ""; },
         setValue(v) {
+            // The non-serialized DOM widget can receive a stale or empty value on tab changes.
+            // Only the video combo may select or clear a source in the dynamic loader.
+            if (dynamicMode) return;
             if (!v) { player.load(""); return; }
             // 旧版兼容：可能是完整 URL 字符串
             let filename = v;
@@ -2207,6 +2283,14 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
         });
     };
     modeSettings?.addEventListener?.("Comfy.VueNodes.Enabled.change", onVideoModeChanged);
+    if (dynamicMode) {
+        const added = node.onAdded;
+        node.onAdded = function () {
+            const result = added?.apply(this, arguments);
+            if (previewHost.isConnected) previewHost.restorePlayer();
+            return result;
+        };
+    }
 
     const origOnRemoved = node.onRemoved;
     node.onRemoved = function () {
@@ -2423,7 +2507,8 @@ export function bindVideoLoaderInteractions(node, isLM = false, opts = {}) {
                 const url = getVideoUrl(value);
                 _isPreviewLoaded = false;
                 _cancelRestorePreview();
-                player.load(url || "");
+                // 空选时显示内置占位 logo 视频（与后端空选执行一致），而非"双击上传视频"空态
+                player.load(url || (value === _NO_VIDEO_VALUE ? _fallbackPreviewUrl() : ""));
                 applyRatioForNewVideo();
             };
             _scheduleVideoPreviewRestore();

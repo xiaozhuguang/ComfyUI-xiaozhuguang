@@ -1658,6 +1658,8 @@ NODE_DISPLAY_NAME_MAPPINGS.update(_LOOP_NAMES)
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]
 
-from .xzg_live_video_compare import XZGLiveVideoCompare
+from .xzg_live_video_compare import XZGLiveVideoCompare, XZGWanLiveVideoCompare
+NODE_CLASS_MAPPINGS["XZGWanLiveVideoCompare"] = XZGWanLiveVideoCompare
+NODE_DISPLAY_NAME_MAPPINGS["XZGWanLiveVideoCompare"] = "小珠光 · Wan采样视频对比 · 参考KJ"
 NODE_CLASS_MAPPINGS["XZGLiveVideoCompare"] = XZGLiveVideoCompare
 NODE_DISPLAY_NAME_MAPPINGS["XZGLiveVideoCompare"] = "小珠光 · 采样视频对比 · 参考KJ"

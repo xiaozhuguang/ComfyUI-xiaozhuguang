@@ -2,6 +2,9 @@ import base64
 import logging
 import queue
 import threading
+import weakref
+from functools import wraps
+from importlib import import_module
 from io import BytesIO
 from math import ceil, isfinite, prod, sqrt
 from time import perf_counter
@@ -81,6 +84,10 @@ def load_preview_decoder(latent_format, selection="auto"):
         raise ValueError(f"Preview decoder not found: {selection}")
     weights = comfy.utils.load_torch_file(path)
     for prefix in ("", "taesd_decoder.", "decoder."):
+        # LightTAEW shares the first convolutions with flat TAESD, but its
+        # temporal growth layers require ComfyUI's native TAEHV decoder.
+        if prefix + "7.conv.weight" in weights and prefix + "22.bias" in weights:
+            break
         if prefix + "1.weight" in weights and prefix + "3.conv.0.weight" in weights:
             flat = {key[len(prefix):]: value for key, value in weights.items()
                     if key.startswith(prefix) and key[len(prefix):].split(".", 1)[0].isdigit()}
@@ -90,12 +97,16 @@ def load_preview_decoder(latent_format, selection="auto"):
     if vae.latent_dim != 3:
         raise ValueError(f"Incompatible video preview decoder: {selection}")
     vae.first_stage_model.show_progress_bar = False
+    wan_video = getattr(latent_format, "taesd_decoder_name", "") in ("lighttaew2_1", "lighttaew2_2")
 
     def decode(latents):
         if latents.shape[1] != vae.latent_channels:
             raise ValueError("Tiny VAE channel count does not match the video latent")
+        # Preview samples may be nonconsecutive. Keep them independent so that
+        # temporal decoder state never restarts partway through a preview loop.
         return vae.decode(latents.unsqueeze(2))[:, 0]
 
+    decode.wan_video = wan_video
     return decode
 
 
@@ -108,6 +119,27 @@ def video_latent(x0, latent_shapes):
     if x0.ndim != 5:
         raise ValueError("Expected video latents in B×C×T×H×W format")
     return x0[:1]
+
+
+def _correct_wan_start(rgb):
+    # A washed-out first sample can repeat at every loop. Preserve motion and timing.
+    if len(rgb) < 3:
+        return rgb
+    sample = rgb[:3, ::4, ::4].float().mean(-1) * 255
+    means = sample.mean((1, 2))
+    std = sample.std((1, 2), unbiased=False)
+    target = means[1:].mean()
+    spread = std[1:].mean()
+    if not (means[0] - target > 4 and abs(means[1] - means[2]) < 4
+            and 5 < std[0] < spread * 0.93 and abs(std[1] - std[2]) < spread * 0.2):
+        return rgb
+    normalized = (sample - means[:, None, None]) / std[:, None, None]
+    if (normalized[0] * normalized[1]).mean() < 0.8:
+        return rgb
+    rgb = rgb.clone()
+    rgb[0] = ((rgb[0] - means[0] / 255) * (spread / std[0]).clamp(max=1.6)
+              + target / 255).clamp(0, 1)
+    return rgb
 
 
 @torch.no_grad()
@@ -135,7 +167,10 @@ def preview_pixels(x0, latent_shapes, latent_format, fps, decoder=None, first_fr
     if decoder is not None:
         preview = []
         for start in range(0, count, 8):
+            wan_video = getattr(decoder, "wan_video", False)
             rgb = decoder(latents[start:start + 8])[..., :3]
+            if wan_video and start == 0:
+                rgb = _correct_wan_start(rgb)
             height, width = rgb.shape[1:3]
             scale = min(1, PREVIEW_MAX_SIDE / max(height, width))
             if scale < 1:
@@ -249,6 +284,44 @@ def restore_default_previews(patched):
             pass
 
 
+_WAN_KEY = "xzg_wan_live_preview"
+_hook_lock = threading.Lock()
+
+
+def _wan_preview_window(ctx):
+    """Return reference latent count, source frame origin and leading decoded overlap."""
+    skip = int(ctx.get("wananim_decode_ref_latents") or 0)
+    pad = int(ctx.get("canvas_expansion_px") or 0)
+    if "loop_ref_latents" in ctx:
+        start = int(ctx["start"])
+        overlap = int(ctx["refert_num"])
+        manual = ctx["image_embeds"].get("start_ref_image") is not None
+        return int(ctx["loop_ref_latents"]), start - pad - (overlap if manual else 0), overlap if start or manual else 0
+    return skip or int(bool(ctx.get("has_ref"))), -pad, 0
+
+
+def _install_wan_hook(module):
+    # Both WanAnimatePlus samplers import prepare_callback at sampling time.
+    with _hook_lock:
+        original = module.prepare_callback
+        if getattr(original, _WAN_KEY, False):
+            return
+
+        @wraps(original)
+        def prepare(model, steps, *args, **kwargs):
+            factory = getattr(model, "model_options", {}).get(_WAN_KEY)
+            if factory is None or args or kwargs:
+                return original(model, steps, *args, **kwargs)
+            try:
+                return factory(model, steps)
+            except Exception:
+                logging.exception("XZG Wan preview unavailable, using original callback")
+                return original(model, steps)
+
+        setattr(prepare, _WAN_KEY, True)
+        module.prepare_callback = prepare
+
+
 class XZGLiveVideoCompare:
     CATEGORY = "小烛光/视频"
     RETURN_TYPES = ("MODEL",)
@@ -269,7 +342,8 @@ class XZGLiveVideoCompare:
             "hidden": {"unique_id": "UNIQUE_ID", "dynprompt": "DYNPROMPT"},
         }
 
-    def attach(self, model, output_fps, reference_images=None, unique_id=None, tiny_vae="auto", dynprompt=None):
+    def attach(self, model, output_fps, reference_images=None, unique_id=None, tiny_vae="auto",
+               dynprompt=None, model_low=None):
         # Loop/expansion copies run under generated ids; the widget listens on the display id.
         node_id = str(unique_id)
         try:
@@ -286,15 +360,16 @@ class XZGLiveVideoCompare:
                 info["message"] = "参考画面准备失败，详情见 ComfyUI 控制台。"
                 info["message_en"] = "Unable to prepare the reference. See the ComfyUI console."
 
-        def sample(executor, noise, latent_image, sampler, sigmas, denoise_mask, callback,
-                   disable_pbar, seed, latent_shapes=None):
+        # The model clones can be cached across prompts. Only pair stages from the same execution.
+        pending_high = {}
+
+        def build_preview(latent_format, *, wan=False, sigmas=None, callback=None, latent_shapes=None,
+                          stage=None, execution=None):
             server = PromptServer.instance
             client_id = getattr(server, "client_id", None)
-            try:
-                latent_format = executor.class_obj.model_patcher.model.latent_format
-            except Exception:
-                latent_format = None
             run_id = uuid4().hex
+            offset = 0
+            started = False
             try:
                 sigma_curve = [value if isfinite(value) else None
                                for value in sigmas.detach().float().cpu().tolist()]
@@ -303,7 +378,7 @@ class XZGLiveVideoCompare:
 
             state = {
                 "previous": None,
-                "last_step_at": None,
+                "last_step_at": perf_counter() if stage else None,
                 "final_event": None,
                 "decoder": None,
                 "decoder_loaded": False,
@@ -322,6 +397,7 @@ class XZGLiveVideoCompare:
 
             def base_event(step, total):
                 return {"node_id": node_id, "reference": info, "step": step, "total": total,
+                        "stage": stage, "stage_offset": offset,
                         "sigmas": sigma_curve, "run_id": run_id,
                         "deltas": list(state["deltas"].items()),
                         "timings": list(state["timings"].items())}
@@ -369,9 +445,20 @@ class XZGLiveVideoCompare:
                 send(event)
 
             @torch.no_grad()
-            def preview_callback(step, x0, x, total):
+            def preview_callback(step, x0, x, total, origin=0, overlap=0):
+                nonlocal started, run_id, offset
                 if callback is not None:
                     callback(step, x0, x, total)
+                # WanAnimatePlus may prepare several callbacks before using one.
+                if stage and not started:
+                    started = True
+                    if stage == "high":
+                        pending_high.clear()
+                    elif execution in pending_high:
+                        run_id, offset, previous, deltas, timings = pending_high.pop(execution)
+                        state.update(previous=previous, deltas=deltas, timings=timings)
+                step += offset
+                total += offset
                 now = perf_counter()
                 last = state["last_step_at"]
                 if last is not None:
@@ -390,9 +477,11 @@ class XZGLiveVideoCompare:
                     if isfinite(value):
                         state["deltas"][step + 1] = value
                 state["previous"] = cpu
+                if stage == "high" and step + 1 == total and execution is not None:
+                    pending_high[execution] = (run_id, total, cpu, state["deltas"], state["timings"])
                 event["deltas"] = list(state["deltas"].items())
 
-                if step + 1 == total:
+                if step + 1 == total and not wan:
                     state["final_event"] = event
                     send(dict(event))
                     return
@@ -402,62 +491,151 @@ class XZGLiveVideoCompare:
                     return
                 # Never decode just to drop the result: if the encoder is still behind and the
                 # widget already shows frames, refresh the curves only for this step.
-                if state["frames_sent"] and encoder.busy():
+                final_wan = wan and step + 1 == total
+                if not final_wan and state["frames_sent"] and encoder.busy():
                     send(event)
                     return
                 try:
-                    if step == 0:
+                    if step == 0 and not wan and not (origin or overlap):
                         first = render(current, True)
                         encoder.submit(lambda: encoder_task(dict(event), first))
                     pixels = render(current, False)
+                    if origin or overlap:
+                        pixels = [(t + origin / output_fps, p) for t, p in pixels
+                                  if round(t * output_fps) >= max(overlap, -origin)]
+                        if not pixels:
+                            send(event)
+                            return
                 except Exception:
                     # render() already retried Latent2RGB, so nothing usable is left for this model.
                     logging.debug("XZG preview frame rendering failed", exc_info=True)
                     disable_frames(event, "no usable preview decoder for this model")
                     return
-                if encoder.submit(lambda: encoder_task(dict(event), pixels)):
+                if final_wan:
+                    encoder_task(event, pixels)
+                elif encoder.submit(lambda: encoder_task(dict(event), pixels)):
                     state["frames_sent"] += 1
                 else:
                     send(event)
 
             encoder = _AsyncPreviewEncoder(max_in_flight=2)
-            initial = base_event(0, max(0, len(sigma_curve) - 1))
-            try:
-                raw = video_latent(noise, latent_shapes)
-                seed_latent = raw
-                if sigma_curve and sigma_curve[0] is not None:
-                    seed_latent = raw * sigma_curve[0]
-                    state["previous"] = raw.detach().to(device="cpu", dtype=torch.float32) * sigma_curve[0]
-                encoder_task(initial, render(seed_latent, True))
-                state["frames_sent"] += 1
-            except Exception:
-                logging.debug("Unable to render XZG initial preview", exc_info=True)
-                send(initial)
+            if wan:
+                return preview_callback, encoder
 
-            patched = suppress_default_previews()
+            def run(executor, noise, latent_image, sampler, denoise_mask, disable_pbar, seed):
+                initial = base_event(0, max(0, len(sigma_curve) - 1))
+                try:
+                    raw = video_latent(noise, latent_shapes)
+                    seed_latent = raw
+                    if sigma_curve and sigma_curve[0] is not None:
+                        seed_latent = raw * sigma_curve[0]
+                        state["previous"] = raw.detach().to(device="cpu", dtype=torch.float32) * sigma_curve[0]
+                    encoder_task(initial, render(seed_latent, True))
+                    state["frames_sent"] += 1
+                except Exception:
+                    logging.debug("Unable to render XZG initial preview", exc_info=True)
+                    send(initial)
+
+                patched = suppress_default_previews()
+                try:
+                    result = executor(noise, latent_image, sampler, sigmas, denoise_mask, preview_callback,
+                                      disable_pbar, seed, latent_shapes=latent_shapes)
+                    final_event = state["final_event"]
+                    if final_event is not None:
+                        try:
+                            final_latent = video_latent(result, latent_shapes)
+                            final_latent = latent_format.process_in(final_latent)
+                            encoder_task(final_event, render(final_latent, False))
+                        except Exception:
+                            logging.warning("Unable to render the final XZG sampler output", exc_info=True)
+                            disable_frames(final_event, "final sampler output could not be rendered")
+                    return result
+                finally:
+                    encoder.shutdown()
+                    restore_default_previews(patched)
+                    state["previous"] = None
+                    if torch.cuda.is_available():
+                        try:
+                            torch.cuda.empty_cache()
+                        except Exception:
+                            pass
+
+            return run
+
+        def sample(executor, noise, latent_image, sampler, sigmas, denoise_mask, callback,
+                   disable_pbar, seed, latent_shapes=None):
             try:
-                result = executor(noise, latent_image, sampler, sigmas, denoise_mask, preview_callback,
-                                  disable_pbar, seed, latent_shapes=latent_shapes)
-                final_event = state["final_event"]
-                if final_event is not None:
-                    try:
-                        final_latent = video_latent(result, latent_shapes)
-                        final_latent = latent_format.process_in(final_latent)
-                        encoder_task(final_event, render(final_latent, False))
-                    except Exception:
-                        logging.warning("Unable to render the final XZG sampler output", exc_info=True)
-                        disable_frames(final_event, "final sampler output could not be rendered")
-                return result
-            finally:
-                encoder.shutdown()
-                restore_default_previews(patched)
-                state["previous"] = None
-                if torch.cuda.is_available():
-                    try:
-                        torch.cuda.empty_cache()
-                    except Exception:
-                        pass
+                latent_format = executor.class_obj.model_patcher.model.latent_format
+            except Exception:
+                latent_format = None
+            run = build_preview(latent_format, sigmas=sigmas, callback=callback, latent_shapes=latent_shapes)
+            return run(executor, noise, latent_image, sampler, denoise_mask, disable_pbar, seed)
 
         patched = model.clone()
+        if self.RETURN_TYPES[0] == "WANVIDEOMODEL":
+            from nodes import NODE_CLASS_MAPPINGS
+            sampler = NODE_CLASS_MAPPINGS.get("WanAnimatePlus Sampler") or NODE_CLASS_MAPPINGS.get("WanAnimatePlus Samplerv2")
+            if sampler is None:
+                raise RuntimeError("请先安装并启用 ComfyUI-WanAnimatePlus")
+            _install_wan_hook(import_module("latent_preview"))
+            _install_wan_hook(import_module(".latent_preview", sampler.__module__.rpartition(".")[0]))
+
+            def factory(patcher, steps, stage=None):
+                execution = None
+                if stage:
+                    from comfy_execution.utils import get_executing_context
+                    context = get_executing_context()
+                    if context is not None:
+                        execution = (context.prompt_id, context.list_index)
+                fmt = patcher.model.latent_format
+                if isinstance(fmt, type):
+                    fmt = fmt()
+                progress = comfy.utils.ProgressBar(steps)
+                preview, encoder = build_preview(fmt, wan=True, stage=stage, execution=execution)
+
+                def on_step(step, x0, x, total):
+                    progress.update_absolute(step + 1, total, None)
+                    try:
+                        # WanAnimatePlus emits T,C,H,W, including in its chunk loops.
+                        latent = x0.transpose(0, 1).unsqueeze(0) if x0.ndim == 4 else x0
+                        # WanAnimatePlus doesn't pass trim metadata to the callback.
+                        # Read only the calling sampler's current window; never retain its frame.
+                        import sys
+                        skip = origin = overlap = 0
+                        if sys._getframe(1).f_globals.get("__name__") == sampler.__module__:
+                            skip, origin, overlap = _wan_preview_window(sys._getframe(1).f_locals)
+                        if 0 < skip < latent.shape[2]:
+                            latent = latent[:, :, skip:]
+                        preview(step, latent, x, total, origin, overlap)
+                    except Exception:
+                        logging.warning("XZG Wan preview skipped", exc_info=True)
+
+                weakref.finalize(on_step, encoder.shutdown)
+                return on_step
+
+            if model_low is None:
+                patched.model_options[_WAN_KEY] = factory
+                low = patched
+            else:
+                low = model_low.clone()
+                patched.model_options[_WAN_KEY] = lambda m, n: factory(m, n, "high")
+                low.model_options[_WAN_KEY] = lambda m, n: factory(m, n, "low")
+            return {"ui": {"xzg_video_compare": [info]}, "result": (patched, low)}
         patched.add_wrapper_with_key(WrappersMP.OUTER_SAMPLE, "xzg_live_video_compare", sample)
         return {"ui": {"xzg_video_compare": [info]}, "result": (patched,)}
+
+
+class XZGWanLiveVideoCompare(XZGLiveVideoCompare):
+    RETURN_TYPES = ("WANVIDEOMODEL", "WANVIDEOMODEL")
+    RETURN_NAMES = ("模型（单模型 / 高噪）", "低噪模型（可选）")
+    DESCRIPTION = "Wan Animate 等单模型工作流只需接第一路输入和输出。未接低噪模型时，两路输出均为第一路模型。双模型按高噪、低噪顺序接入两个 WanAnimatePlus 采样器，高噪采样结果接低噪采样器。"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        inputs["required"]["model"] = ("WANVIDEOMODEL", {"tooltip": "必接。单模型工作流接入唯一的模型，双模型工作流接入高噪模型。"})
+        inputs["optional"] = {
+            "model_low": ("WANVIDEOMODEL", {"tooltip": "可选，接低噪模型后启用双阶段预览"}),
+            **inputs["optional"],
+        }
+        return inputs

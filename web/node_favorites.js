@@ -3730,7 +3730,7 @@ class Xiaozhuguang {
 
     fuzzyMatch(text, query) {
         if (!query) return true;
-        text = text.toLowerCase();
+        text = String(text ?? '').toLowerCase();
         query = query.toLowerCase();
 
         if (text.includes(query)) return true;
@@ -3753,12 +3753,17 @@ class Xiaozhuguang {
             const pythonModule = registered.XiaozhuguangTitle?.nodeData?.python_module;
             const favorites = new Map(this.favorites.nodes.map(node => [node.type, node]));
             nodes = Object.entries(registered)
-                .filter(([, def]) => pythonModule && def.nodeData?.python_module === pythonModule)
+                .filter(([type, def]) =>
+                    (pythonModule && def.nodeData?.python_module === pythonModule) ||
+                    /(?:^|[./\\])ComfyUI-xiaozhuguang$/i.test(def.nodeData?.python_module || '') ||
+                    /^Xiaozhuguang/i.test(type) ||
+                    /^小珠光(?:\/|$)/.test(def.nodeData?.category || def.category || '')
+                )
                 .map(([type, def]) => ({
                     ...favorites.get(type),
                     type,
-                    displayName: def.title || def.nodeData.display_name || type,
-                    category: def.category || def.nodeData.category,
+                    displayName: def.title || def.nodeData?.display_name || type,
+                    category: def.category || def.nodeData?.category || '',
                 }));
         } else {
             nodes = this.favorites.nodes;
@@ -3775,6 +3780,10 @@ class Xiaozhuguang {
         if (this.currentSearch) {
             nodes = nodes.filter(n =>
                 this.fuzzyMatch(n.displayName, this.currentSearch) ||
+                (this.currentCategory === XZG_NODE_CATEGORY && (
+                    this.fuzzyMatch('小珠光节点' + n.displayName, this.currentSearch) ||
+                    this.fuzzyMatch(LiteGraph.registered_node_types[n.type]?.nodeData?.display_name, this.currentSearch)
+                )) ||
                 this.fuzzyMatch(n.type, this.currentSearch) ||
                 this.fuzzyMatch(n.category, this.currentSearch) ||
                 this.fuzzyMatch(this.toPinyinInitials(n.displayName), this.currentSearch) ||

@@ -620,6 +620,16 @@ function _createLoaderOutputSettingsButton(node) {
 
 app.registerExtension({
     name: "Xiaozhuguang.VideoLoader.DaVinci",
+    afterConfigureGraph() {
+        // Cached tabs can reuse the host without triggering connectedCallback.
+        const graph = app.graph;
+        requestAnimationFrame(() => {
+            if (app.graph !== graph) return;
+            for (const node of graph?._nodes ?? []) {
+                if (node.type === DAVINCI_NODE) node._xzgVideoPreviewHost?.restorePlayer?.();
+            }
+        });
+    },
     getCustomWidgets() {
         return {
             XZGINT: (node, name, data) => _xzgCreateNumberWidget(node, name, data),

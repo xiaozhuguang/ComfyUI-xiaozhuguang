@@ -1,4 +1,18 @@
 {
+  "XZGWanLiveVideoCompare": {
+    "display_name": "小珠光 · Wan采样视频对比 · 参考KJ",
+    "inputs": {
+      "model": { "name": "高噪模型", "tooltip": "单模型工作流也接这里。" },
+      "model_low": { "name": "低噪模型", "tooltip": "可选，接低噪模型后启用双阶段预览。" },
+      "reference_images": { "name": "参考图像" },
+      "output_fps": { "name": "帧率" },
+      "tiny_vae": { "name": "预览解码器", "tooltip": "auto 自动匹配，none 使用 Latent2RGB。" }
+    },
+    "outputs": {
+      "0": { "name": "高噪模型" },
+      "1": { "name": "低噪模型" }
+    }
+  },
   "XZGLiveVideoCompare": {
     "display_name": "小烛光 · 采样视频对比 · 参考KJ",
     "inputs": {
