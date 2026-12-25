@@ -3130,6 +3130,24 @@ function _installAudioLoaderActions(node) {
 // 统一悬浮按钮布局（音频加载-化神级）：
 //   设置入口在左下方，已启用的悬浮按钮在音轨底部靠右排列。
 // ═══════════════════════════════════════════════════════════════════════
+const audioLoaderLayouts = new WeakMap();
+
+function _trackAudioLoaderLayout(graphCanvas, layout) {
+    let layouts = audioLoaderLayouts.get(graphCanvas);
+    if (!layouts) {
+        layouts = new Set();
+        audioLoaderLayouts.set(graphCanvas, layouts);
+        const origDrawOverlay = graphCanvas.onDrawOverlay;
+        graphCanvas.onDrawOverlay = function (...args) {
+            const result = origDrawOverlay?.apply(this, args);
+            for (const refresh of layouts) refresh();
+            return result;
+        };
+    }
+    layouts.add(layout);
+    return () => layouts.delete(layout);
+}
+
 function _installAudioLoaderLayout(node) {
     const viewer = node._xzgWaveformViewer;
     if (!viewer || node._xzgAudioLayoutInstalled) return;
@@ -3153,6 +3171,12 @@ function _installAudioLoaderLayout(node) {
     const buttons = [settings, ...actions.map(({ key }) => node[key])];
     overlay.append(...buttons);
 
+    const graphCanvas = app.canvas;
+    const canvas = graphCanvas?.canvas;
+    const hideOverlay = () => { overlay.style.display = "none"; };
+    // 切换画布后，旧子图的波形不再重绘，需要立即隐藏它的悬浮按钮。
+    canvas?.addEventListener("litegraph:set-graph", hideOverlay);
+
     const mouse = { x: -1, y: -1 };
     const onMove = (e) => {
         mouse.x = e.clientX;
@@ -3162,20 +3186,16 @@ function _installAudioLoaderLayout(node) {
 
     const layout = () => {
         try {
-            const cv = app.canvas?.canvas, ds = app.canvas?.ds;
+            const graphCanvas = app.canvas;
+            const cv = graphCanvas?.canvas, ds = graphCanvas?.ds;
             const npos = node.pos;
             const drawW = viewer._drawW || 0, drawH = viewer._drawH || 0;
-            if (viewer._fastcutEditorOpen || !cv?.parentElement || !ds || !npos || drawW <= 0 || drawH <= 0) {
-                overlay.style.display = "none";
+            if (!node.graph || node.graph !== graphCanvas?.graph || node.flags?.collapsed ||
+                viewer._fastcutEditorOpen || !cv?.parentElement || !ds || !npos || drawW <= 0 || drawH <= 0) {
+                hideOverlay();
                 return;
             }
             const rect = cv.getBoundingClientRect();
-            if (overlay.parentElement !== cv.parentElement) cv.parentElement.appendChild(overlay);
-            overlay.style.display = "";
-            overlay.style.left = rect.left + "px";
-            overlay.style.top = rect.top + "px";
-            overlay.style.width = rect.width + "px";
-            overlay.style.height = rect.height + "px";
             const scale = ds.scale || 1;
             const x0 = (npos[0] + ds.offset[0]) * scale + rect.left;
             const nodeTop = (npos[1] + ds.offset[1]) * scale + rect.top;
@@ -3184,9 +3204,17 @@ function _installAudioLoaderLayout(node) {
             const h = drawH * scale;
             const nw = (node.size?.[0] || 0) * scale;
             const nh = (node.size?.[1] || 0) * scale;
-            const inView = x0 + w > rect.left && x0 < rect.right &&
-                           nodeTop + nh > rect.top && nodeTop < rect.bottom;
-            const inside = inView &&
+            if (x0 + w <= rect.left || x0 >= rect.right || y0 + h <= rect.top || y0 >= rect.bottom) {
+                hideOverlay();
+                return;
+            }
+            if (overlay.parentElement !== cv.parentElement) cv.parentElement.appendChild(overlay);
+            overlay.style.display = "";
+            overlay.style.left = rect.left + "px";
+            overlay.style.top = rect.top + "px";
+            overlay.style.width = rect.width + "px";
+            overlay.style.height = rect.height + "px";
+            const inside =
                 mouse.x >= x0 && mouse.x <= x0 + nw &&
                 mouse.y >= nodeTop && mouse.y <= nodeTop + nh;
 
@@ -3207,14 +3235,14 @@ function _installAudioLoaderLayout(node) {
             };
             const place = (b, leftPx, topPx, visible) => {
                 b.style.top = (topPx - rect.top) + "px";
-                b.style.left = Math.round(leftPx - rect.left) + "px";
+                b.style.left = (leftPx - rect.left) + "px";
                 b.style.opacity = visible ? "1" : "0";
                 b.style.pointerEvents = visible ? "auto" : "none";
             };
 
             const bottom = y0 + h - 2 * scale;
             prepare(settings, 14);
-            place(settings, x0 + 8 * scale, bottom - settings.offsetHeight * scale, inView);
+            place(settings, x0 + 8 * scale, bottom - settings.offsetHeight * scale, true);
             const leftEdge = x0 + (8 + settings.offsetWidth + gap) * scale;
             const rightEdge = x0 + w - 13 * scale;
             let right = rightEdge;
@@ -3240,7 +3268,7 @@ function _installAudioLoaderLayout(node) {
                     rowHeight = 0;
                 }
                 place(b, right - bw, Math.max(y0, rowBottom - bh),
-                    inView && !viewer._davinciActionBusy && (previewing || inside || hover || isBusy(b)));
+                    !viewer._davinciActionBusy && (previewing || inside || hover || isBusy(b)));
                 right -= bw + gap * scale;
                 rowHeight = Math.max(rowHeight, bh);
             }
@@ -3250,11 +3278,12 @@ function _installAudioLoaderLayout(node) {
     document.addEventListener("pointermove", onMove, true);
     layout();
 
-    // 随波形重绘更新按钮位置，跟随节点移动和缩放。
+    // 节点缩出视口后波形会停止重绘，仍需在画布绘制结束时更新悬浮层。
+    const stopTracking = graphCanvas && _trackAudioLoaderLayout(graphCanvas, layout);
     const origDraw = viewer.drawOnNode;
     viewer.drawOnNode = function (...args) {
         const r = origDraw.apply(this, args);
-        layout();
+        if (args[0]?.canvas !== canvas || !stopTracking) layout();
         return r;
     };
 
@@ -3262,6 +3291,8 @@ function _installAudioLoaderLayout(node) {
     node.onRemoved = function () {
         xzgCloseLoaderSettings(node);
         document.removeEventListener("pointermove", onMove, true);
+        canvas?.removeEventListener("litegraph:set-graph", hideOverlay);
+        stopTracking?.();
         overlay.remove();
         delete node._xzgAudioLayout;
         return origRemoved?.apply(this, arguments);
