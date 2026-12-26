@@ -47,13 +47,32 @@ def validate_edits(edits, count, source_digest=None):
     hand_fixes = edits.get('hand_fixes', [{'type': 'swap_hands', 'person': -1}])
     if not isinstance(hand_fixes, list) or len(hand_fixes) > 10000:
         raise ValueError('全片手部修正数量无效')
+    known_types = ('scale', 'translate', 'joint', 'set_joint', 'swap_hands', 'swap_arms', 'repair_hands', 'complete_pose', 'set_arm_front', 'set_leg_front', 'clear_group')
+    skipped: list = []
+    clean_operations = []
+    for op in operations:
+        if isinstance(op, dict) and op.get('type') in known_types:
+            clean_operations.append(op)
+        else:
+            skipped.append(op.get('type') if isinstance(op, dict) else repr(type(op).__name__))
+    clean_fixes = []
+    for op in hand_fixes:
+        if isinstance(op, dict) and op.get('type') in ('swap_hands', 'swap_arms', 'repair_hands'):
+            clean_fixes.append(op)
+        else:
+            skipped.append(op.get('type') if isinstance(op, dict) else repr(type(op).__name__))
+    if skipped:
+        # 编辑器与插件版本不一致时优雅降级：跳过无法识别的操作，避免整个工作流报错。
+        print(f'[xiaozhuguang] 忽略 {len(skipped)} 个无法识别的编辑操作（可能由新版编辑器保存，请更新/重启 ComfyUI 以完整生效）: {skipped}')
+    operations = clean_operations
+    hand_fixes = clean_fixes if clean_fixes else [{'type': 'swap_hands', 'person': -1}]
+    edits['operations'] = operations
+    edits['hand_fixes'] = hand_fixes
     for op in operations + hand_fixes:
-        if not isinstance(op, dict) or op.get('type') not in ('scale', 'translate', 'joint', 'set_joint', 'swap_hands', 'swap_arms', 'repair_hands', 'complete_pose', 'set_arm_front', 'set_leg_front'):
-            raise ValueError('未知编辑操作')
+        if op['type'] == 'clear_group' and op.get('group') not in GROUPS:
+            raise ValueError('清除关键点组名称无效')
         if op['type'] in ('set_arm_front', 'set_leg_front') and op.get('side') not in ('left', 'right'):
             raise ValueError('前后层级必须指定左侧或右侧肢体')
-        if op in hand_fixes and op.get('type') not in ('swap_hands', 'swap_arms', 'repair_hands'):
-            raise ValueError('全片手部修正类型无效')
         person = op.get('person', -1)
         frame = op.get('frame')
         if type(person) is not int or person < -1:
@@ -188,6 +207,17 @@ def apply_edits(frames, edits, source_digest=None):
     validate_frames(frames)
     validate_edits(edits, len(frames), source_digest)
     result = copy.deepcopy(frames)
+    if edits.get('draw_only'):
+        # 手工绘制模式：丢弃上游姿势，输出仅包含编辑器中手工绘制的关节。
+        for frame in result:
+            for person in frame['people']:
+                body = person['pose_keypoints_2d']
+                for joint in range(18):
+                    body[joint * 3 + 2] = 0
+                person['face_keypoints_2d'] = []
+                person['hand_left_keypoints_2d'] = []
+                person['hand_right_keypoints_2d'] = []
+                person['foot_keypoints_2d'] = []
     operations = [op for op in edits.get('operations', [])
                   if op['type'] not in ('complete_pose', 'swap_hands', 'repair_hands')]
     hand_fixes = [op for op in edits.get('hand_fixes', [])
@@ -269,6 +299,8 @@ def apply_edits(frames, edits, source_digest=None):
             for person in people:
                 if op['type'] in ('set_arm_front', 'set_leg_front'):
                     continue  # Editor-only draw order; it does not alter pose coordinates.
+                elif op['type'] == 'clear_group':
+                    person[op['group']] = []  # 手工编辑：整段清除误检的关键点组（手/脚/脸）。
                 elif op['type'] == 'scale':
                     transform_person(person, op.get('values', {}), op.get('side', 'both'))
                 elif op['type'] in ('swap_hands', 'swap_arms'):

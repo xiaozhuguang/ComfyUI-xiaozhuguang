@@ -28,6 +28,15 @@
       "label": "F"
     },
     {
+      "key": "R",
+      "ctrl": true,
+      "shift": false,
+      "alt": false,
+      "meta": false,
+      "action": "fit_group_to_nodes",
+      "label": "Ctrl+R"
+    },
+    {
       "key": "Z",
       "ctrl": false,
       "shift": false,

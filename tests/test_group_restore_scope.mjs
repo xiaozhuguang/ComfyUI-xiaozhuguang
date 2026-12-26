@@ -8,18 +8,129 @@ function harness() {
     const root = { extra: {}, _nodes: [] };
     const app = { graph: root, canvas: { graph: root }, registerExtension() {} };
     const frames = [];
+    const storage = new Map();
     const context = vm.createContext({ app, window: {}, xzgT: text => text, performance: { now: () => 0 }, console: { log() {} },
         requestAnimationFrame(callback) { frames.push(callback); },
-        localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} } });
+        localStorage: {
+            getItem(key) { return storage.get(key) ?? null; },
+            setItem(key, value) { storage.set(key, value); },
+            removeItem(key) { storage.delete(key); }
+        } });
     vm.runInContext(source.replace(/^import .*;\r?\n/gm, '') + '\nglobalThis.group = XZGGroup;', context);
     const group = context.group;
     group.rebuildAllEls = () => {};
     group.applyBypassStates = () => {};
     group.calcBounds = () => ({ x: 0, y: 0, w: 300, h: 200 });
     group._installGroupGraphHooks = () => {};
-    return { root, app, group, frames, clock: context.performance };
+    return { root, app, group, frames, storage, clock: context.performance };
 }
 const backup = () => ({ id: 'parent', title: 'Main group', nodeIds: [1], bounds: { x: 10, y: 20, w: 600, h: 400 } });
+
+test('new groups use the fixed style even with legacy settings and stored presets', () => {
+    const { app, group, root, storage } = harness();
+    const node = { id: 1, pos: [60, 70], size: [200, 100] };
+    root._nodes = [node];
+    app.canvas.selected_nodes = { 1: node };
+    group._activateGroupGraph(root);
+    group.renderGroup = () => {};
+    storage.set('xzg_last_title_config', JSON.stringify({ fontSize: 12, borderWidth: 9 }));
+    storage.set('xzg_group_presets', JSON.stringify([null, null, null, null, { fontSize: 42, runButtonEnabled: true }]));
+
+    group.createGroupFromSelection();
+
+    const created = root.extra.xzgGroups[node._xzgGroupId];
+    assert.equal(created.title, '右键标题栏设置');
+    assert.equal(created.fontSize, 25);
+    assert.equal(created.titleColor, '#ffffff');
+    assert.equal(created.headerBgColor, 'rgba(0,0,0,1)');
+    assert.equal(created.bgColor, 'rgba(0,0,0,0.71)');
+    assert.equal(created.borderWidth, 2);
+    assert.equal(created.borderOpacity, 1);
+    assert.equal(created.effect, 'none');
+    assert.equal(created.fadeEnabled, false);
+    assert.equal(created.headerHidden, false);
+    assert.equal(created.runButtonEnabled, false);
+    assert.equal(group.getGroupPresets()[4].fontSize, 42);
+});
+
+test('fit uses the current nodes in the active graph and persists their padded bounds', () => {
+    const { app, group, root } = harness();
+    const wide = { id: 1, boundingRect: [70, 55, 340, 150] };
+    const collapsed = { id: 2, boundingRect: [50, 380, 80, 30], size: [200, 400], flags: { collapsed: true } };
+    const outside = { id: 3, boundingRect: [570, 100, 100, 100] };
+    let redrawn = false, changed = false;
+    const child = {
+        extra: {},
+        _nodes: [wide, collapsed, outside],
+        setDirtyCanvas(foreground, background) { redrawn = foreground && background; },
+        change() { changed = true; },
+    };
+    app.canvas.graph = child;
+    group._activateGroupGraph(child);
+    const parent = group.groups.parent = { ...backup(), nodeIds: [1, 3] };
+
+    group.fitGroupToNodes('parent');
+
+    const expected = { x: 30, y: 17, w: 400, h: 413 };
+    assert.deepEqual({ ...parent.bounds }, expected);
+    assert.deepEqual({ ...child.extra.xzgGroups.parent.bounds }, expected);
+    assert.deepEqual(root.extra, {});
+    assert.deepEqual(collapsed.boundingRect, [50, 380, 80, 30]);
+    assert.equal(redrawn, true);
+    assert.equal(changed, true);
+});
+
+test('fit leaves locked and empty groups unchanged', () => {
+    const { group, root } = harness();
+    group._activateGroupGraph(root);
+    const parent = group.groups.parent = { ...backup(), locked: true };
+    const original = parent.bounds;
+    root._nodes = [{ id: 1, boundingRect: [40, 60, 90, 120] }];
+    group.fitGroupToNodes('parent');
+    assert.equal(parent.bounds, original);
+
+    parent.locked = false;
+    root._nodes = [];
+    group.fitGroupToNodes('parent');
+    assert.equal(parent.bounds, original);
+    assert.deepEqual(root.extra, {});
+});
+
+test('selection fit finds the related group and includes selected nodes outside its frame', () => {
+    const { app, group, root } = harness();
+    group._activateGroupGraph(root);
+    const parent = group.groups.parent = { ...backup(), nodeIds: [1, 2] };
+    const outside = { id: 3, boundingRect: [650, 170, 120, 80] };
+    const inside = { id: 1, boundingRect: [60, 60, 140, 80] };
+    const unselected = { id: 2, boundingRect: [240, 300, 100, 90] };
+    root._nodes = [inside, unselected, outside];
+    app.canvas.selected_nodes = { 1: inside, 3: outside };
+
+    const target = group.getGroupFitTarget();
+    assert.equal(target.gid, 'parent');
+    group.fitGroupToNodes(target.gid, target.selectedNodes);
+
+    assert.deepEqual({ ...parent.bounds }, { x: 40, y: 22, w: 750, h: 388 });
+    assert.deepEqual([...root.extra.xzgGroups.parent.nodeIds], [1, 2, 3]);
+    assert.deepEqual(outside.boundingRect, [650, 170, 120, 80]);
+});
+
+test('selection fit can use the hovered group when all selected nodes are outside', () => {
+    const { app, group, root } = harness();
+    group._activateGroupGraph(root);
+    group.groups.parent = backup();
+    root._nodes = [
+        { id: 1, boundingRect: [720, 80, 80, 100] },
+        { id: 2, boundingRect: [860, 180, 80, 100] },
+    ];
+    app.canvas.selected_nodes = { 1: root._nodes[0], 2: root._nodes[1] };
+    assert.equal(group.getGroupFitTarget().gid, null);
+
+    group.getGroupAtMouse = () => 'parent';
+    const target = group.getGroupFitTarget();
+    assert.equal(target.gid, 'parent');
+    assert.deepEqual([...target.selectedNodes], root._nodes);
+});
 
 test('group overlay clips nodes once even where they overlap and follows the canvas', () => {
     const {root, app, group} = harness();

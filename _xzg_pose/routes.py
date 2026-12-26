@@ -11,7 +11,8 @@ async def session(request):
     if data is None:
         raise web.HTTPNotFound(text='预览缓存已失效，请重新执行节点')
     return web.json_response({k: data[k] for k in ('frames', 'fps', 'source_digest')} |
-                             {'has_images': data['images'] is not None})
+                             {'has_images': data['images'] is not None,
+                             'draw_face': data.get('draw_face', True)})
 
 
 @PromptServer.instance.routes.get('/xiaozhuguang/pose/session/{token}/image/{index}')

@@ -1049,7 +1049,7 @@ function isVideoFilename(name) {
     return VIDEO_EXTS.includes(ext);
 }
 
-function getVideoUrl(filename) {
+export function getVideoUrl(filename) {
     if (!filename || filename === "（不加载视频）") return "";
     let name = filename;
     let type = "input";
@@ -1061,6 +1061,12 @@ function getVideoUrl(filename) {
             name = name.slice(0, -s.length);
             break;
         }
+    }
+    name = name.replace(/\\/g, "/");
+    const separator = name.lastIndexOf("/");
+    if (separator >= 0) {
+        subfolder = name.slice(0, separator);
+        name = name.slice(separator + 1);
     }
     const params = new URLSearchParams({ filename: name, type });
     if (subfolder) params.set("subfolder", subfolder);

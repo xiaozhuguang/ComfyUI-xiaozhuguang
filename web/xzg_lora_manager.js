@@ -415,6 +415,7 @@ function style() {
     .xzg-lora-stack-row .xzg-lora-remove:hover{color:#ffb3b3}
     .xzg-lora-stack-controls input[type=checkbox]{accent-color:#cda56d}
     .xzg-lora-stack-row.xzg-lora-disabled{color:#777}
+    .xzg-lora-stack-row .xzg-lora-name.xzg-lora-missing{color:#ff8585}
     .xzg-lora-stack-row.xzg-lora-disabled .xzg-lora-strength{background:#202020;border-color:#444}
     .xzg-lora-stack-row.xzg-lora-disabled img{opacity:.4;filter:grayscale(1)}
     .xzg-lora-stack.xzg-lora-compact{padding:2px 6px}
@@ -1054,6 +1055,16 @@ app.registerExtension({
                         row.append(img);
                     }
                     const name = element("div", "xzg-lora-name", (info?.path || item.path || "").split("/").pop() || "未知 LoRA");
+                    const updateFileStatus = record => {
+                        const missing = Array.isArray(this._xzgLoraMetadata) && !record;
+                        const filename = (record?.path || item.path || "").split("/").pop() || "未知 LoRA";
+                        name.textContent = missing ? `【文件丢失】${filename}` : filename;
+                        name.classList.toggle("xzg-lora-missing", missing);
+                        name.title = missing
+                            ? `无法定位 LoRA 文件：${item.path || "路径未知"}。请打开管理器重新选择。`
+                            : "";
+                    };
+                    updateFileStatus(info);
                     name.setAttribute("role", "button");
                     name.setAttribute("aria-pressed", String(item.enabled !== false));
                     name.tabIndex = 0;
@@ -1114,7 +1125,14 @@ app.registerExtension({
                     const preview = element("div", "xzg-lora-node-preview");
                     preview.style.cssText = "position:fixed;z-index:12002;display:none;box-sizing:border-box;width:320px;padding:14px;background:#252525;border:1px solid #eee;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;color:#eee;font:13px/1.6 system-ui;pointer-events:none;overflow:hidden;box-shadow:0 6px 20px #0008";
                     const showPreview = async () => {
-                        if (this.properties?.xzgLoraCompact === true) return;
+                        if (this.properties?.xzgLoraCompact === true) {
+                            try {
+                                const library = await fetchLibrary();
+                                this._xzgLoraMetadata = library.items;
+                                updateFileStatus(findLoraMetadata(library.items, item));
+                            } catch { /* Keep the last known status when the library is unavailable. */ }
+                            return;
+                        }
                         this._xzgLoraPreview?.remove();
                         this._xzgLoraPreview = preview;
                         document.body.append(preview);
@@ -1168,6 +1186,7 @@ app.registerExtension({
                             const library = await fetchLibrary();
                             this._xzgLoraMetadata = library.items;
                             const updated = findLoraMetadata(library.items, item);
+                            updateFileStatus(updated);
                             updateCopyTriggers(updated);
                             if (preview.isConnected) render(updated || item);
                         } catch (error) {

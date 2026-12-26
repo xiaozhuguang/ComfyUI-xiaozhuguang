@@ -11,7 +11,21 @@ import { cloudLoad, cloudSave } from "./xzg_cloud_store.js";
 // 编组设置云存储键（快捷键/开关面板快捷键/画布移动隐藏/面板位置宽度）
 const XZG_GROUP_STATE_KEY = "xzg_group_state";
 // 标题配置云存储键（与节点收藏器共用：新建标题节点时的默认样式）
-const XZG_TITLE_STATE_KEY = "xzg_title_state";
+const GROUP_PRESETS_KEY = "xzg_group_presets";
+const GROUP_PRESET_COUNT = 5;
+const DEFAULT_GROUP_STYLE = Object.freeze({
+    title: '右键标题栏设置',
+    fontSize: 25,
+    titleColor: '#ffffff',
+    headerHidden: false,
+    runButtonEnabled: false,
+    headerBgColor: 'rgba(0,0,0,1)',
+    bgColor: 'rgba(0,0,0,0.71)',
+    colorHue: 48, colorSat: 100, colorLit: 55,
+    borderWidth: 2, borderOpacity: 1,
+    effect: 'none', effectSpeed: 3,
+    fadeEnabled: false, fadeInDuration: 1000
+});
 const UNPACK_SEPARATION_SETTING = "xiaozhuguang.Toggle.EnableSubgraphUnpackSeparation";
 
 const MODE_ALWAYS = 0;
@@ -60,11 +74,9 @@ const XZGGroup = {
     initialized: false,
     // 编组设置云持久化
     _groupCloudTimer: null,
-    _groupTitleTimer: null,
     _groupCloudStarted: false,
     groups: {},       // groupId → {id, title, nodeIds, bypassed, bounds, fontSize}
     groupEls: {},
-    _groupsWithRunButton: new WeakSet(),
     overlay: null,
     canvasMoveHideActive: false,
     fadeOutDuration: 0,
@@ -735,7 +747,7 @@ const XZGGroup = {
             if (!btn) continue;
             const gid = el.dataset.groupId;
             const g = gid ? this.groups?.[gid] : null;
-            const btnEnabled = this._groupsWithRunButton.has(g);
+            const btnEnabled = g?.runButtonEnabled;
             const r = el.getBoundingClientRect();
             const hovered = btnEnabled && !g?.bypassed && onCanvas && r.width > 0 && r.height > 0 &&
                 x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
@@ -876,17 +888,6 @@ const XZGGroup = {
         }
     },
 
-    _queueTitleCloudPush() {
-        if (this._groupTitleTimer) clearTimeout(this._groupTitleTimer);
-        const self = this;
-        this._groupTitleTimer = setTimeout(() => {
-            this._groupTitleTimer = null;
-            let config = null;
-            try { const raw = localStorage.getItem('xzg_last_title_config'); if (raw) config = JSON.parse(raw); } catch(e) {}
-            cloudSave(XZG_TITLE_STATE_KEY, { config }).catch(() => {});
-        }, 500);
-    },
-
     /* ── 快捷键 ── */
     setupKeyboardShortcut() {
         const self = this;
@@ -964,6 +965,7 @@ const XZGGroup = {
         const self = this;
         document.addEventListener('mousedown', e => {
             if (!e.ctrlKey || e.button !== 0) return;
+            if (e.target.closest?.('.xzg-fit-btn')) return;
             const cx = e.clientX, cy = e.clientY;
             // 按面积从小到大排序，确保小框优先检测（大框内的小框先被识别）
             const sortedGids = Object.keys(this.groups).sort((a, b) => {
@@ -1091,6 +1093,7 @@ const XZGGroup = {
                 title: el.querySelector('.xzg-group-title-text'),
                 delBtn: el.querySelector('.xzg-delete-btn'),
                 lockBtn: el.querySelector('.xzg-lock-btn'),
+                fitBtn: el.querySelector('.xzg-fit-btn'),
                 runBtn: el.querySelector('.xzg-run-group-btn'),
                 rpath: el.querySelector('.xzg-resize-handle svg path'),
                 leftFifth: el.querySelector('.xzg-left-fifth'),
@@ -1166,7 +1169,7 @@ const XZGGroup = {
             if (runBtn) {
                 const left = (b.x + ox) * scale;
                 const top = (b.y + oy) * scale - extraTop;
-                const hovered = this._groupsWithRunButton.has(g) && !g.bypassed && mouseOnCanvas && mouseX >= left && mouseX <= left + b.w * scale &&
+                const hovered = g.runButtonEnabled && !g.bypassed && mouseOnCanvas && mouseX >= left && mouseX <= left + b.w * scale &&
                     mouseY >= top && mouseY <= top + b.h * scale + extraTop;
                 runBtn.style.visibility = hovered ? 'visible' : 'hidden';
                 runBtn.style.opacity = hovered ? '0.5' : '0';
@@ -1216,6 +1219,8 @@ const XZGGroup = {
                 }
                 lockBtn.style.marginLeft = (4 * scale) + 'px';
             }
+            const fitBtn = this._ensureRefs(el).fitBtn;
+            if (fitBtn) fitBtn.style.fontSize = (headerHeight * 0.55) + 'px';
             ['xzg-left-fifth-icon', 'xzg-right-fifth-icon'].forEach(cls => {
                 const icon = el.querySelector('.' + cls);
                 if (icon) { icon.style.fontSize = (12 * scale) + 'px'; icon.style.display = g.headerHidden ? 'none' : ''; }
@@ -1762,27 +1767,15 @@ const XZGGroup = {
         }
 
         const gid = 'g_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
-        // 继承上次使用的标题配置（颜色/大小/炫彩/背景/辉光等）
-        const last = this.getLastTitleConfig();
         this.groups[gid] = {
+            ...DEFAULT_GROUP_STYLE,
             id: gid,
-            title: '右键标题栏设置',
             nodeIds: directNodeIds,
             bypassed: false,
             locked: false,
             hidden: false,
             bounds: bounds,
-            fontSize: last.fontSize,
-            colorHue: last.colorHue, colorSat: last.colorSat, colorLit: last.colorLit,
-            effect: last.effect, effectSpeed: last.effectSpeed,
-            borderWidth: last.borderWidth, borderOpacity: last.borderOpacity,
-            headerBgColor: last.headerBgColor,
-            bgColor: last.bgColor ?? 'rgba(0,0,0,0)',
-            titleColor: last.titleColor,
-            fadeEnabled: last.fadeEnabled,
-            fadeOutDuration: 0,
-            fadeInDuration: last.fadeInDuration,
-            headerHidden: false
+            fadeOutDuration: 0
         };
 
         // 标记节点归入新编组（同时保留节点在其他编组中的归属）
@@ -1835,17 +1828,19 @@ const XZGGroup = {
         const fs = (group.fontSize || 20) * scale;
         const showTitle = (group.title || '').trim() !== '';
         const headerHeight = Math.max(18 * scale, fs + 4 * scale);
+        const fitLabel = xzgT('适应组内节点', 'Fit group to nodes');
         el.innerHTML = `
             <div class="xzg-group-header" style="display:flex;align-items:center;padding:0;background:${group.headerHidden ? 'transparent' : (group.headerBgColor || 'rgba(0,0,0,0.4)')};border-radius:7px 7px 0 0;cursor:pointer;user-select:none;pointer-events:auto;height:${headerHeight}px;box-sizing:border-box;overflow:visible;z-index:4;">
                 <div class="xzg-left-fifth" title="点击此区域：该编组开启，同级其他全部绕过" style="display:flex;align-items:center;justify-content:center;width:20%;height:100%;flex-shrink:0;background:${group.headerHidden ? 'transparent' : 'rgba(255,255,255,0.04)'};border-right:${group.headerHidden ? '1px solid transparent' : '1px solid rgba(255,255,255,0.1)'};position:relative;">
                     <span class="xzg-left-fifth-icon" style="font-size:9px;color:rgba(255,215,0,0.35);line-height:1;pointer-events:none;${group.headerHidden ? 'display:none;' : ''}">●</span>
                 </div>
                 <div style="flex:1 1 auto;min-width:0;overflow:hidden;padding:0;display:flex;align-items:center;justify-content:center;height:100%;">
-                    <span class="xzg-group-title-text" style="color:${group.titleColor || '#FFD700'};font-size:${fs}px;font-weight:400;white-space:nowrap;line-height:1;overflow:hidden;text-overflow:ellipsis;${(!showTitle || group.headerHidden) ? 'display:none;' : ''}">${showTitle ? group.title : ''}</span>
+                    <span class="xzg-group-title-text" style="color:${group.titleColor || '#FFD700'};font-size:${fs}px;font-weight:400;white-space:nowrap;line-height:1;overflow:hidden;text-overflow:ellipsis;${(!showTitle || group.headerHidden) ? 'display:none;' : ''}"></span>
                 </div>
                 <div class="xzg-right-fifth" title="点击此区域：该编组绕过，同级其他全部开启" style="display:flex;align-items:center;justify-content:center;width:20%;height:100%;flex-shrink:0;background:${group.headerHidden ? 'transparent' : 'rgba(255,255,255,0.04)'};border-left:${group.headerHidden ? '1px solid transparent' : '1px solid rgba(255,255,255,0.1)'};position:relative;">
                     <span class="xzg-right-fifth-icon" style="font-size:9px;color:rgba(255,215,0,0.35);line-height:1;pointer-events:none;${group.headerHidden ? 'display:none;' : ''}">●</span>
                 </div>
+                <button type="button" class="xzg-fit-btn" title="${fitLabel}" aria-label="${fitLabel}" style="border:none;background:none;padding:0 2px;flex-shrink:0;font-size:${headerHeight * 0.55}px;line-height:1;display:flex;align-items:center;"><svg viewBox="0 0 16 16" width="1em" height="1em" fill="none" aria-hidden="true" style="pointer-events:none;"><path d="M1 5V1h4m6 0h4v4m0 6v4h-4m-6 0H1v-4M5 5h6v6H5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg></button>
                 <button class="xzg-lock-btn" title="锁定/解锁编组，Ctrl+鼠标左键锁定/解锁所有编组" style="border:none;background:none;cursor:pointer;padding:0 2px;flex-shrink:0;line-height:1;display:flex;align-items:center;"><svg viewBox="0 0 16 16" width="${Math.round(headerHeight * 0.55)}" height="${Math.round(headerHeight * 0.55)}"><path d="M4 7V5a4 4 0 018 0v2h1v7H3V7h1zm2 0h4V5a2 2 0 00-4 0v2z" fill="currentColor"/></svg></button>
                 <button class="xzg-delete-btn" title="删除编组" style="border:none;background:none;cursor:pointer;padding:0 2px;flex-shrink:0;font-size:${headerHeight * 0.7}px;color:hsla(48,100%,55%,0.5);line-height:1;display:flex;align-items:center;">×</button>
             </div>
@@ -1858,6 +1853,7 @@ const XZGGroup = {
             </div>
         `;
 
+        el.querySelector('.xzg-group-title-text').textContent = group.title ?? '';
         // 悬浮执行按钮：复用 F 键的编组执行方法
         const runBtn = el.querySelector('.xzg-run-group-btn');
         for (const eventName of ['pointerdown', 'mousedown', 'mouseup', 'dblclick', 'contextmenu']) {
@@ -1897,6 +1893,16 @@ const XZGGroup = {
                 runBtn.disabled = false;
                 runBtn.style.opacity = '0.5';
             }
+        });
+
+        const fitBtn = el.querySelector('.xzg-fit-btn');
+        fitBtn.addEventListener('mousedown', e => {
+            if (e.button === 1) return; // 保留标题栏上的中键平移
+            e.stopPropagation();
+        });
+        fitBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            self.fitGroupToNodes(group.id);
         });
 
         // 删除按钮
@@ -2003,9 +2009,9 @@ const XZGGroup = {
             document.addEventListener('mouseup', onUp, { once: true });
         });
 
-        // 右键标题栏任意位置 → 设置（排除删除按钮）
+        // 右键标题栏 → 设置（排除操作按钮）
         headerEl.addEventListener('contextmenu', e => {
-            if (e.target.closest('.xzg-delete-btn') || e.target.closest('.xzg-lock-btn')) return;
+            if (e.target.closest('.xzg-fit-btn, .xzg-delete-btn, .xzg-lock-btn')) return;
             e.preventDefault(); e.stopPropagation();
             self.openSettings(group);
         });
@@ -2079,77 +2085,24 @@ const XZGGroup = {
         return { h, s: Math.round(s * 100), l: Math.round(l * 100) };
     },
 
-    /* ── 上次标题配置存取（颜色/大小/炫彩/背景/辉光等继承） ── */
-    getLastTitleConfig() {
-        const defaults = {
-            fontSize: 20,
-            colorHue: 48, colorSat: 100, colorLit: 55,
-            effect: 'none', effectSpeed: 3,
-            borderWidth: 2, borderOpacity: 1,
-            headerBgColor: 'rgba(0,0,0,0.4)',
-            bgColor: 'rgba(0,0,0,0)',
-            titleColor: '#FFD700',
-            fadeEnabled: true,
-            fadeInDuration: 1000,
-            headerHidden: false
-        };
+    getGroupPresets() {
         try {
-            const saved = localStorage.getItem('xzg_last_title_config');
-            if (saved) return Object.assign({}, defaults, JSON.parse(saved));
+            const saved = JSON.parse(localStorage.getItem(GROUP_PRESETS_KEY) || '[]');
+            if (Array.isArray(saved)) return saved.slice(0, GROUP_PRESET_COUNT);
         } catch (e) {}
-        return defaults;
-    },
-
-    saveLastTitleConfig(group) {
-        try {
-            const cfg = {
-                fontSize: group.fontSize,
-                colorHue: group.colorHue, colorSat: group.colorSat, colorLit: group.colorLit,
-                effect: group.effect, effectSpeed: group.effectSpeed,
-                borderWidth: group.borderWidth, borderOpacity: group.borderOpacity,
-                headerBgColor: group.headerBgColor,
-                bgColor: group.bgColor ?? 'rgba(0,0,0,0)',
-                titleColor: group.titleColor,
-                fadeEnabled: group.fadeEnabled,
-                fadeInDuration: group.fadeInDuration
-            };
-            localStorage.setItem('xzg_last_title_config', JSON.stringify(cfg));
-        } catch (e) {}
-        this._queueTitleCloudPush();
+        return [];
     },
 
     /* ── 设置弹窗 ── */
     openSettings(group) {
         const self = this;
         const gid = group.id;
-        const runButtonWasEnabled = this._groupsWithRunButton.has(group);
+        const runButtonWasEnabled = group.runButtonEnabled;
 
         // 保存快照，防止取消后仍未还原
-        const _snapshot = {
-            title: group.title,
-            fontSize: group.fontSize,
-            titleColor: group.titleColor,
-            headerBgColor: group.headerBgColor,
-            bgColor: group.bgColor,
-            colorHue: group.colorHue, colorSat: group.colorSat, colorLit: group.colorLit,
-            effect: group.effect, effectSpeed: group.effectSpeed,
-            borderWidth: group.borderWidth, borderOpacity: group.borderOpacity,
-            headerHidden: group.headerHidden
-        };
+        const snapshot = Object.fromEntries(Object.keys(DEFAULT_GROUP_STYLE).map(key => [key, group[key]]));
         const revertSnapshot = () => {
-            if (runButtonWasEnabled) this._groupsWithRunButton.add(group);
-            else this._groupsWithRunButton.delete(group);
-            Object.assign(group, {
-                title: _snapshot.title,
-                fontSize: _snapshot.fontSize,
-                titleColor: _snapshot.titleColor,
-                headerBgColor: _snapshot.headerBgColor,
-                bgColor: _snapshot.bgColor,
-                colorHue: _snapshot.colorHue, colorSat: _snapshot.colorSat, colorLit: _snapshot.colorLit,
-                effect: _snapshot.effect, effectSpeed: _snapshot.effectSpeed,
-                borderWidth: _snapshot.borderWidth, borderOpacity: _snapshot.borderOpacity,
-                headerHidden: _snapshot.headerHidden
-            });
+            Object.assign(group, snapshot);
             // 重建 DOM 恢复视觉状态
             this.rebuildGroupEl(group);
             XZGGroup._groupGraph()?.setDirtyCanvas?.(true, true);
@@ -2162,11 +2115,12 @@ const XZGGroup = {
         const modal = document.createElement('div');
         modal.className = 'xzg-settings-modal';
         modal.style.cssText = `position:fixed;left:0;top:0;background:#1e1e1e;border:1px solid rgba(255,255,255,0.15);border-radius:10px;padding:0 16px 16px 16px;z-index:9999;min-width:300px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow-y:auto;box-shadow:0 0 20px rgba(0,0,0,0.8);visibility:hidden;`;
-        const curH = group.colorHue || 48, curS = group.colorSat ?? 100, curL = group.colorLit ?? 55;
+        const curH = group.colorHue ?? 48, curS = group.colorSat ?? 100, curL = group.colorLit ?? 55;
 
         const curKey = this.shortcutKey || 'g';
         const initRgba = group.headerBgColor || 'rgba(0,0,0,0.4)';
-        const initAlpha = parseFloat(initRgba.replace(/^rgba?\([\d,.\s]+,\s*([\d.]+)\)$/,'$1')) || 0.4;
+        const parsedHeaderAlpha = parseFloat(initRgba.replace(/^rgba?\([\d,.\s]+,\s*([\d.]+)\)$/,'$1'));
+        const initAlpha = Number.isFinite(parsedHeaderAlpha) ? parsedHeaderAlpha : 0.4;
         const initHex = (() => {
             const m = initRgba.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)/);
             if (m) return '#' + [m[1],m[2],m[3]].map(x => parseInt(x).toString(16).padStart(2,'0')).join('');
@@ -2195,7 +2149,7 @@ const XZGGroup = {
                 <label style="color:#ff8c00;font-size:14px;display:block;margin-bottom:6px;font-weight:600;">标题栏设置</label>
                 <div style="display:flex;align-items:center;gap:8px;height:24px;margin-bottom:6px;flex-wrap:nowrap;">
                     <label style="color:#fff;font-size:12px;flex-shrink:0;white-space:nowrap;width:72px;">一键隐藏标题栏</label>
-                    <button type="button" class="xzg-set-header-hidden-toggle" data-checked="${group.headerHidden ? 'true' : 'false'}" style="flex-shrink:0;display:flex;align-items:center;gap:6px;height:20px;padding:0 8px;background:transparent;border:none;cursor:pointer;" title="${'开启后标题栏背景与填充色一致，隐藏圆点/竖杠，保留锁定与删除'}">
+                    <button type="button" class="xzg-set-header-hidden-toggle" data-checked="${group.headerHidden ? 'true' : 'false'}" style="flex-shrink:0;display:flex;align-items:center;gap:6px;height:20px;padding:0 8px;background:transparent;border:none;cursor:pointer;" title="开启后标题栏背景与填充色一致，隐藏圆点/竖杠，保留适应节点、锁定与删除">
                         <span class="xzg-fade-toggle-track" style="width:32px;height:20px;border-radius:10px;background:${group.headerHidden ? '#dcc85b' : '#a855f7'};position:relative;transition:background 0.2s;">
                             <span class="xzg-fade-toggle-thumb" style="position:absolute;left:${group.headerHidden ? '14px' : '2px'};top:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left 0.2s;"></span>
                         </span>
@@ -2212,7 +2166,7 @@ const XZGGroup = {
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;height:24px;margin-bottom:6px;">
                     <label style="color:#fff;font-size:12px;flex-shrink:0;white-space:nowrap;width:72px;">名称</label>
-                    <input class="xzg-set-title" value="${group.title}" style="flex:1;height:24px;padding:0 8px;background:#2a2a2a;border:1px solid rgba(255,255,255,0.08);border-radius:4px;color:#fff;font-size:12px;box-sizing:border-box;">
+                    <input class="xzg-set-title" style="flex:1;height:24px;padding:0 8px;background:#2a2a2a;border:1px solid rgba(255,255,255,0.08);border-radius:4px;color:#fff;font-size:12px;box-sizing:border-box;">
                     <div style="width:72px;flex-shrink:0;"></div>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;height:24px;margin-bottom:6px;">
@@ -2329,7 +2283,19 @@ const XZGGroup = {
                     <button class="xzg-set-apply" type="button" style="height:24px;padding:0 16px;background:#444;border:1px solid rgba(255,255,255,0.2);border-radius:4px;color:#fff;cursor:pointer;font-size:12px;">应用</button>
                 </div>
             </div>
+            <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.1);">
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <select class="xzg-preset-slot" aria-label="自定义配置" style="flex:1;min-width:0;height:24px;background:#2a2a2a;color:#fff;border:1px solid #555;border-radius:4px;">
+                        ${Array.from({ length: GROUP_PRESET_COUNT }, (_, index) => `<option value="${index}">自定义配置 ${index + 1}</option>`).join('')}
+                    </select>
+                    <button class="xzg-preset-load" type="button" style="height:24px;padding:0 12px;background:#333;border:1px solid #555;border-radius:4px;color:#eee;font-size:12px;">载入</button>
+                    <button class="xzg-preset-save" type="button" style="height:24px;padding:0 12px;background:#444;border:1px solid #555;border-radius:4px;color:#fff;font-size:12px;">保存当前配置</button>
+                </div>
+                <div class="xzg-preset-status" role="status" style="min-height:16px;margin-top:4px;color:#aaa;font-size:12px;"></div>
+            </div>
         `;
+        const titleInput = modal.querySelector('.xzg-set-title');
+        titleInput.value = group.title ?? '';
         document.body.appendChild(modal);
 
         const clampPosition = () => {
@@ -2482,8 +2448,7 @@ const XZGGroup = {
                 const next = !isOn;
                 updateRunBtnToggle(next);
                 // 实时预览：立即应用并刷新编组，无需关闭弹窗
-                if (next) this._groupsWithRunButton.add(group);
-                else this._groupsWithRunButton.delete(group);
+                group.runButtonEnabled = next;
                 app.canvas?.setDirty?.(true, true);
             });
         }
@@ -2645,33 +2610,28 @@ const XZGGroup = {
             });
         }
 
+        const pickerColor = (picker, alpha) => {
+            const channels = picker.value.slice(1).match(/../g).map(channel => parseInt(channel, 16));
+            return `rgba(${channels.join(',')},${alpha})`;
+        };
+        const readStyle = () => ({
+            title: titleInput.value.trim(),
+            fontSize: Number(fsR.value),
+            colorHue: sel.h, colorSat: sel.s, colorLit: sel.l,
+            effect: effectSel.value,
+            effectSpeed: Number(spdR.value),
+            borderWidth: Number(bwR.value),
+            borderOpacity: Number(boR.value) / 100,
+            headerBgColor: pickerColor(headerColorPicker, headerAlpha),
+            bgColor: pickerColor(bgColorPicker, bgAlpha),
+            titleColor: titleColorPicker.value,
+            fadeEnabled: fadeToggle.dataset.checked === 'true',
+            fadeInDuration: Number(fadeDurR.value),
+            headerHidden: headerHiddenToggle?.dataset.checked === 'true',
+            runButtonEnabled: runBtnToggle?.dataset.checked === 'true'
+        });
         const applySettings = (targetGroup) => {
-            const newTitle = modal.querySelector('.xzg-set-title').value.trim();
-            targetGroup.title = newTitle;
-            targetGroup.fontSize = parseInt(modal.querySelector('.xzg-set-fontsize').value) || 20;
-            targetGroup.colorHue = sel.h; targetGroup.colorSat = sel.s; targetGroup.colorLit = sel.l;
-            targetGroup.effect = modal.querySelector('.xzg-set-effect').value;
-            targetGroup.effectSpeed = parseInt(modal.querySelector('.xzg-set-speed').value) || 3;
-            targetGroup.borderWidth = parseInt(modal.querySelector('.xzg-set-borderwidth').value) || 2;
-            targetGroup.borderOpacity = (parseInt(modal.querySelector('.xzg-set-borderopacity').value) || 100) / 100;
-            targetGroup.headerBgColor = (() => {
-                const hex = headerColorPicker.value;
-                const r = parseInt(hex.slice(1,3),16);
-                const g = parseInt(hex.slice(3,5),16);
-                const b = parseInt(hex.slice(5,7),16);
-                return `rgba(${r},${g},${b},${headerAlpha})`;
-            })();
-            targetGroup.bgColor = (() => {
-                const hex = bgColorPicker.value;
-                const r = parseInt(hex.slice(1,3),16);
-                const g = parseInt(hex.slice(3,5),16);
-                const b = parseInt(hex.slice(5,7),16);
-                return `rgba(${r},${g},${b},${bgAlpha})`;
-            })();
-            targetGroup.titleColor = titleColorPicker.value || '#FFD700';
-            targetGroup.fadeEnabled = fadeToggle.dataset.checked === 'true';
-            if (headerHiddenToggle) targetGroup.headerHidden = headerHiddenToggle.dataset.checked === 'true';
-            targetGroup.fadeInDuration = parseInt(fadeDurR.value) || 1000;
+            Object.assign(targetGroup, readStyle());
             if (targetGroup.fadeOutDuration === undefined) targetGroup.fadeOutDuration = 0;
 
             // 快捷键自定义
@@ -2689,12 +2649,66 @@ const XZGGroup = {
             }
 
             // 标记工作流已修改，触发保存
+            this.syncGroupsToExtra();
             XZGGroup._groupGraph()?.setDirtyCanvas?.(true, true);
             XZGGroup._groupGraph()?.change?.();
-            this.syncGroupsToExtra();
-            // 保存为上次使用的标题配置（供新建编组继承）
-            this.saveLastTitleConfig(targetGroup);
         };
+
+        const presetSlot = modal.querySelector('.xzg-preset-slot');
+        const loadPreset = modal.querySelector('.xzg-preset-load');
+        const presetStatus = modal.querySelector('.xzg-preset-status');
+        const updatePresetStatus = (message) => {
+            const saved = !!this.getGroupPresets()[Number(presetSlot.value)];
+            loadPreset.disabled = !saved;
+            loadPreset.style.opacity = saved ? '1' : '0.45';
+            presetStatus.textContent = message ?? (saved ? '已保存，可载入' : '此配置尚未保存');
+        };
+        updatePresetStatus();
+        presetSlot.addEventListener('change', () => updatePresetStatus());
+        modal.querySelector('.xzg-preset-save').addEventListener('click', () => {
+            const presets = this.getGroupPresets();
+            presets[Number(presetSlot.value)] = readStyle();
+            try {
+                localStorage.setItem(GROUP_PRESETS_KEY, JSON.stringify(presets));
+                updatePresetStatus('已保存当前配置');
+            } catch (e) {
+                updatePresetStatus('保存失败，浏览器存储不可用');
+            }
+        });
+        loadPreset.addEventListener('click', () => {
+            const preset = this.getGroupPresets()[Number(presetSlot.value)];
+            if (!preset) return;
+            const style = { ...DEFAULT_GROUP_STYLE, ...preset };
+            const setValue = (control, value, event = 'input') => {
+                control.value = value;
+                control.dispatchEvent(new Event(event));
+            };
+            const setBackground = (picker, slider, color) => {
+                const rgba = color.match(/^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/);
+                if (!rgba) return;
+                picker.value = '#' + rgba.slice(1, 4).map(channel => Number(channel).toString(16).padStart(2, '0')).join('');
+                setValue(slider, Math.round(Number(rgba[4]) * 100));
+            };
+            titleInput.value = style.title;
+            setValue(fsR, style.fontSize);
+            setValue(titleColorPicker, style.titleColor);
+            syncColorFromHSL(style.colorHue, style.colorSat, style.colorLit);
+            setValue(effectSel, style.effect, 'change');
+            setValue(spdR, style.effectSpeed);
+            setValue(bwR, style.borderWidth);
+            setValue(boR, Math.round(style.borderOpacity * 100));
+            setValue(fadeDurR, style.fadeInDuration);
+            for (const [toggle, enabled] of [
+                [headerHiddenToggle, style.headerHidden],
+                [runBtnToggle, style.runButtonEnabled],
+                [fadeToggle, style.fadeEnabled],
+            ]) {
+                if (toggle && (toggle.dataset.checked === 'true') !== enabled) toggle.click();
+            }
+            setBackground(headerColorPicker, headerOpacitySlider, style.headerBgColor);
+            setBackground(bgColorPicker, bgOpacitySlider, style.bgColor);
+            updatePresetStatus('已载入，点击「应用」确认');
+        });
 
         // 点击外部关闭（定义在按钮处理之前，确保 cleanupModal 捕获最新版本）
         modal.addEventListener('mousedown', e => e.stopPropagation());
@@ -2791,7 +2805,7 @@ Ctrl+拖拽编组标题栏：仅移动框体，框内节点不跟随<br>
 点击标题栏 🔒 锁图标：锁定/解锁当前编组（锁定后无法拖动和调整大小）<br>
 Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
 <div style="color:#FFD700;font-weight:bold;margin-top:6px;">4、执行框内节点</div>
-按 F 执行当前编组框内的所有节点。在编组设置中开启「悬浮执行按钮」后，鼠标移入编组时也可点击右上角的按钮执行。新建或重新打开工作流时，悬浮按钮默认关闭。`;
+按 F 执行当前编组框内的所有节点。在编组设置中开启「悬浮执行按钮」后，鼠标移入编组时也可点击右上角的按钮执行。新建编组时，悬浮按钮默认关闭。`;
             overlay.appendChild(box);
             document.body.appendChild(overlay);
             overlay.addEventListener('click', () => overlay.remove());
@@ -2950,6 +2964,61 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
     },
 
     /* ── 调整大小 ── */
+    getGroupFitTarget() {
+        const hovered = this.getGroupAtMouse();
+        const selection = new Set(Object.values(app.canvas?.selected_nodes || {}));
+        const selectedNodes = (this._groupGraph()?._nodes || []).filter(node =>
+            (selection.has(node) || node.selected) && this._getNodeCenter(node));
+        if (selectedNodes.length < 2) return { gid: hovered, selectedNodes: [] };
+
+        let gid = hovered;
+        let bestCount = 0;
+        let bestArea = Infinity;
+        for (const [id, group] of Object.entries(this.groups)) {
+            const bounds = group.bounds;
+            if (!bounds) continue;
+            const count = selectedNodes.filter(node => this._isNodeCenterInBounds(node, bounds)).length;
+            const area = bounds.w * bounds.h;
+            if (count > 0 && (count > bestCount ||
+                (count === bestCount && (id === hovered || (gid !== hovered && area < bestArea))))) {
+                gid = id;
+                bestCount = count;
+                bestArea = area;
+            }
+        }
+        return { gid, selectedNodes };
+    },
+
+    fitGroupToNodes(gid, selectedNodes = []) {
+        const group = this.groups[gid];
+        if (!group?.bounds || group.locked) return;
+
+        const nodes = new Set([...this.getGroupNodes(gid), ...selectedNodes]);
+        if (!nodes.size) return;
+
+        let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+        for (const node of nodes) {
+            const [x, y, width, height] = node.boundingRect;
+            left = Math.min(left, x);
+            top = Math.min(top, y);
+            right = Math.max(right, x + width);
+            bottom = Math.max(bottom, y + height);
+        }
+        const padding = 20;
+        const topPadding = padding + 18; // 标题栏占用 18 个画布单位
+        group.bounds = {
+            x: left - padding,
+            y: top - topPadding,
+            w: Math.max(120, right - left + padding * 2),
+            h: Math.max(44, bottom - top + topPadding + padding),
+        };
+        if (selectedNodes.length) this.syncNodeMembership(group, group.bounds);
+        const graph = this._groupGraph();
+        this.syncGroupsToExtra();
+        graph?.setDirtyCanvas?.(true, true);
+        graph?.change?.();
+    },
+
     startResize(gid, downEv) {
         const group = this.groups[gid];
         if (!group?.bounds) return;
@@ -3027,6 +3096,7 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
             if (refs.rightFifth) refs.rightFifth.style.borderLeftColor = 'hsla(280,60%,65%,0.2)';
             if (refs.rightFifthIcon) refs.rightFifthIcon.style.color = 'hsla(280,60%,65%,0.35)';
             if (refs.lockBtn) refs.lockBtn.style.color = g.locked ? '#f44336' : 'hsla(280,60%,65%,0.35)';
+            if (refs.fitBtn) refs.fitBtn.style.color = 'hsla(280,60%,65%,0.8)';
         } else {
             const h = g.colorHue ?? 48;
             const s = g.colorSat ?? 100;
@@ -3045,10 +3115,16 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
             if (refs.delBtn) refs.delBtn.style.color = `hsla(${h},${s}%,${l}%,${Math.min(bo + 0.1, 1)})`;
             if (refs.rpath) refs.rpath.setAttribute('stroke', `hsla(${h},${s}%,${l}%,${bo})`);
             if (refs.lockBtn) refs.lockBtn.style.color = g.locked ? '#f44336' : `hsla(${h},${s}%,${l}%,0.35)`;
+            if (refs.fitBtn) refs.fitBtn.style.color = `hsla(${h},${s}%,${l}%,0.8)`;
         }
         // 锁定状态：更新调整手柄光标
         const rh = el.querySelector('.xzg-resize-handle');
         if (rh) { rh.style.cursor = g.locked ? 'default' : 'nwse-resize'; rh.style.opacity = g.locked ? '0.2' : '0.6'; }
+        if (refs.fitBtn) {
+            refs.fitBtn.disabled = !!g.locked;
+            refs.fitBtn.style.cursor = g.locked ? 'default' : 'pointer';
+            refs.fitBtn.style.opacity = g.locked ? '0.35' : '1';
+        }
     },
 
     rebuildAllEls() {

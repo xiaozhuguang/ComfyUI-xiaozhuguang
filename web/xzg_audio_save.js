@@ -2386,12 +2386,14 @@ function _createQuickCutFloatButton(node, waveformViewer, getSavedInfo, favorite
         "background:transparent;color:#FFD700;border:none;" +
         "cursor:pointer;pointer-events:none;" +
         "transition:color 0.15s,opacity 0.2s;opacity:0;" +
-        "text-shadow:0 1px 2px rgba(0,0,0,.8);";
+        "text-shadow:0 1px 2px rgba(0,0,0,.8);outline:none;";
     btn.innerHTML = `<span style="display:inline-flex;color:#FFD700;">${_CLAPPER_SVG}</span><span>发送</span>`;
     if (favorite) {
         btn.title = "收藏当前音频到音频媒体库";
         btn.innerHTML = '<span style="font-size:13px">☆</span><span>收藏</span>';
     }
+    // 鼠标点击不聚焦：避免点击后按空格出现白色焦点框/重复触发点击
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
     const iconSpan = btn.querySelector("span:first-child");
     const labelSpan = btn.querySelector("span:last-child");
 
@@ -2555,6 +2557,8 @@ function _createDavinciFloatButton(node, waveformViewer, getSavedInfo) {
         "transition:color 0.15s,opacity 0.2s;opacity:0;" +
         "text-shadow:0 1px 2px rgba(0,0,0,.8);outline:none;-webkit-tap-highlight-color:transparent;box-shadow:none;";
     btn.innerHTML = `<span style="display:inline-flex;">${_xzgDvToggleClover(false)}</span><span>导出</span>`;
+    // 鼠标点击不聚焦：避免点击后按空格出现白色焦点框/重复触发点击
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
     const iconSpan = btn.querySelector("span:first-child");
     // 图标包装器内部的三叶草 span 自身也是 :last-child，会被 querySelector 先命中，
     // 导致忙碌状态更新把三叶草替换成状态文字。直接取最后一个元素子节点当文字标签。
@@ -2668,9 +2672,11 @@ function _createAudioSaveOutputButton(node, waveformViewer) {
         "background:transparent;color:#8ab4f8;border:none;" +
         "cursor:pointer;pointer-events:none;" +
         "transition:color 0.15s,opacity 0.2s;opacity:0;" +
-        "text-shadow:0 1px 2px rgba(0,0,0,.8);";
+        "text-shadow:0 1px 2px rgba(0,0,0,.8);outline:none;";
     btn.innerHTML =
         `<span style="display:inline-flex;">${_GEAR_SVG}</span><span>设置</span>`;
+    // 鼠标点击不聚焦：避免点击后按空格出现白色焦点框/重复触发点击
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
 
     btn.addEventListener("mouseenter", () => { if (!btn.disabled) btn.style.color = "#fff"; });
     btn.addEventListener("mouseleave", () => { if (!btn.disabled) btn.style.color = "#8ab4f8"; });

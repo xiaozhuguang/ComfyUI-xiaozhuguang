@@ -178,7 +178,7 @@ def _track_pins(image, indices, start, end, outline, pins, progress):
     return result
 
 
-def track_outline(image, frame_indices, start, end, polygon, progress=None, pins=None):
+def track_outline(image, frame_indices, start, end, polygon, progress=None, pins=None, cloud=False):
     if (type(start) is not int or type(end) is not int
             or not 0 <= start < len(frame_indices) or not 0 <= end < len(frame_indices) or start == end):
         raise ValueError("请选择有效的跟踪起点和方向")
@@ -202,6 +202,8 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
     accumulated = np.eye(3)
     transforms = []
     reliable = []
+    cloud_frames = [] if cloud else None
+    cloud_start = []
     direction = 1 if end > start else -1
     options = dict(winSize=(31, 31), maxLevel=3)
 
@@ -213,10 +215,14 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
         rgb = np.clip(pixels * 255, 0, 255).astype(np.uint8)
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
-    def feature_transform(previous, current, outline):
+    def feature_transform(previous, current, outline, matches):
         mask = np.zeros_like(previous)
         cv2.fillPoly(mask, [np.rint(outline).astype(np.int32)], 255)
+        if cloud:
+            mask = cv2.erode(mask, np.ones((3, 3), np.uint8))
         points = cv2.goodFeaturesToTrack(previous, 250, .01, 4, mask=mask)
+        if cloud and points is not None:
+            matches["source"] = points.reshape(-1, 2)
         if points is None or len(points) < 4:
             return None
         moved, status, error = cv2.calcOpticalFlowPyrLK(previous, current, points, None, **options)
@@ -232,6 +238,8 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
         if valid.sum() < 4:
             return None
         p, q = p[valid], q[valid]
+        if cloud:
+            matches["previous"], matches["current"] = p, q
         matrix, inliers = cv2.estimateAffinePartial2D(p, q, method=cv2.RANSAC,
                                                     ransacReprojThreshold=2)
         similarity = (valid.mean() >= .4 and matrix is not None and inliers is not None and inliers.sum() >= 4
@@ -273,6 +281,7 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
         extent = np.minimum(size, np.ceil(high + padding)).astype(int)
         crop_size = extent - origin
         matrix = None
+        points = []
         if min(crop_size) >= 8:
             factor = min(1, 1024 / max(crop_size))
             dimensions = tuple(np.maximum(1, np.rint(crop_size * factor)).astype(int))
@@ -284,7 +293,16 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
                 reference_key = key
             current_gray = gray(current, bounds, dimensions)
             local_outline = (outline - origin) * scale
-            matrix = feature_transform(cached_reference, current_gray, local_outline)
+            matches = {}
+            matrix = feature_transform(cached_reference, current_gray, local_outline, matches)
+            if cloud and offset == 1 and "source" in matches:
+                cloud_start = ((matches["source"] / scale + origin) / size).round(5).tolist()
+            if cloud and matrix is not None:
+                predicted = _project(matches["previous"], matrix)
+                if predicted is not None:
+                    observed = matches["current"]
+                    inliers = np.linalg.norm(predicted - observed, axis=1) <= 2
+                    points = ((observed[inliers] / scale + origin) / size).round(5).tolist()
             if matrix is None:
                 matrix = _patch_translation(cached_reference, current_gray, local_outline)
             if matrix is not None:
@@ -303,9 +321,14 @@ def track_outline(image, frame_indices, start, end, polygon, progress=None, pins
                 else:
                     matrix = None
         reliable.append(matrix is not None)
+        if cloud:
+            cloud_frames.append(points if matrix is not None else [])
         # Hold the last reliable transform through gaps, then retry against that same frame.
         normalized = np.linalg.solve(normalization, accumulated @ normalization)
         transforms.append(normalized.tolist())
         if progress is not None:
             progress(offset)
-    return {"transforms": transforms, "reliable": reliable, "reason": "complete"}
+    result = {"transforms": transforms, "reliable": reliable, "reason": "complete"}
+    if cloud:
+        result.update(cloud_start=cloud_start, cloud_frames=cloud_frames)
+    return result

@@ -143,11 +143,12 @@ function createViewer(node) {
   const curves = document.createElement("div");
   curves.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px";
   const metrics = makeCurve("σ / Δ", xzgT("悬停查看步骤，点击锁定或解锁。", "Hover to inspect a step. Click to lock or unlock."));
-  const timing = makeCurve(xzgT("步耗时（毫秒）", "Step time (ms)"),
+  const timing = makeCurve(xzgT("步耗时（秒）", "Step time (s)"),
     xzgT("点击切换毫秒或秒。", "Click to switch between milliseconds and seconds."));
   metrics.chart.tabIndex = 0;
   metrics.chart.style.cursor = "crosshair";
-  timing.chart.style.cursor = "pointer";
+  timing.pane.style.cursor = "pointer";
+  timing.pane.title = timing.chart.title;
   curves.append(metrics.pane, timing.pane);
   root.append(panes, curves);
   root.addEventListener("wheel", (event) => {
@@ -200,7 +201,7 @@ function createViewer(node) {
   const retiredRuns = new Set();
   let hoverStep;
   let lockedStep;
-  let seconds = false;
+  let seconds = true;
   let historySize = 0;
   const history = new Map();
 
@@ -211,7 +212,12 @@ function createViewer(node) {
   }
 
   function selectStep() {
-    if (!live) return;
+    if (!live) {
+      timing.heading.textContent = seconds
+        ? xzgT("步耗时（秒）", "Step time (s)")
+        : xzgT("步耗时（毫秒）", "Step time (ms)");
+      return;
+    }
     const step = lockedStep ?? hoverStep ?? live.step;
     const sigmas = (live.sigmas ?? []).map((value, index) => [index, value]);
     const deltas = live.deltas ?? [];
@@ -283,7 +289,7 @@ function createViewer(node) {
     hoverStep = undefined;
     selectStep();
   });
-  timing.chart.addEventListener("click", () => {
+  timing.pane.addEventListener("click", () => {
     seconds = !seconds;
     selectStep();
   });

@@ -14,7 +14,7 @@ function installAudioOverlay() {
         getBoundingClientRect: () => ({ left: 50, top: 26, right: 650, bottom: 426, width: 600, height: 400 }),
     });
     const graphCanvas = { canvas, graph: subgraph, ds: { scale: 1, offset: [0, 0] } };
-    const overlay = { style: {}, append() {}, remove() { this.parentElement = null; } };
+    const overlay = { style: {}, append() {}, remove() { this.parentElement = null; }, addEventListener() {} };
     const settingsButton = { style: {}, offsetHeight: 20, offsetWidth: 20, setAttribute() {} };
     const sendButton = { style: {}, offsetHeight: 20, offsetWidth: 36, matches: () => false };
     const document = Object.assign(new EventTarget(), { createElement: () => overlay });

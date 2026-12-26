@@ -440,7 +440,7 @@ app.registerExtension({
         const queuePrompt = app.queuePrompt;
         app.queuePrompt = async function (...args) {
             const rulesNode = (app.graph?._nodes || []).find(node =>
-                node.type === "XiaozhuguangNinimaxH3Prompt" && ![
+                ["XiaozhuguangNinimaxH3Prompt", "XiaozhuguangNinimaxH3PromptMultiVideo"].includes(node.type) && ![
                     "MiniMax-H3", "MiniMax-H3 视频", "MiniMax-H3 Video", "QWEN", QWEN_IMAGE_TARGET, QWEN_IMAGE_TARGET_EN,
                 ].includes(node.widgets?.find(w => w.name === "target_model")?.value));
             if (rulesNode) {
@@ -454,8 +454,8 @@ app.registerExtension({
     },
     async beforeRegisterNodeDef(nodeType, nodeData, _app) {
         // ── 小珠光通用提示词 ──
-        if (nodeData.name === "XiaozhuguangNinimaxH3Prompt" || nodeData.name === "XiaozhuguangNinimaxH3PromptNoSkill") {
-            const supportsCustomPromptRules = nodeData.name === "XiaozhuguangNinimaxH3Prompt";
+        if (["XiaozhuguangNinimaxH3Prompt", "XiaozhuguangNinimaxH3PromptMultiVideo"].includes(nodeData.name) || nodeData.name === "XiaozhuguangNinimaxH3PromptNoSkill") {
+            const supportsCustomPromptRules = ["XiaozhuguangNinimaxH3Prompt", "XiaozhuguangNinimaxH3PromptMultiVideo"].includes(nodeData.name);
             // 获取图片接口名称（始终使用 image_N 格式，本地化通过 locale 文件处理）
             nodeType.prototype._xzgImgName = function (num) {
                 return `image_${num}`;
@@ -623,6 +623,8 @@ app.registerExtension({
                 const videoLabels = lang === "zh"
                     ? { skill: "Skill（优先规则）", video_frames: "视频帧（自动3–17帧）", video_fps: "视频帧率", front_fill: "前补帧", back_fill: "后补帧" }
                     : { skill: "Skill (Override Rules)", video_frames: "Video Frames (Auto 3–17)", video_fps: "Video FPS", front_fill: "Front Fill", back_fill: "Back Fill" };
+                videoLabels.expression_frames_1 = lang === "zh" ? "表情示范视频" : "Expression Video";
+                videoLabels.expression_fps_1 = lang === "zh" ? "表情示范帧率" : "Expression Video FPS";
                 for (const item of [...(this.inputs || []), ...(this.widgets || [])]) {
                     if (videoLabels[item.name]) item.label = videoLabels[item.name];
                 }
@@ -762,7 +764,7 @@ app.registerExtension({
 
             nodeType.prototype._refreshPromptRulePresetTypes = function () {
                 for (const node of app.graph?._nodes || []) {
-                    if (node?.type === "XiaozhuguangNinimaxH3Prompt" || node?.constructor?.name === "XiaozhuguangNinimaxH3Prompt" || node?.type === "XiaozhuguangNinimaxH3PromptNoSkill" || node?.constructor?.name === "XiaozhuguangNinimaxH3PromptNoSkill") {
+                    if (["XiaozhuguangNinimaxH3Prompt", "XiaozhuguangNinimaxH3PromptMultiVideo"].includes(node?.type) || ["XiaozhuguangNinimaxH3Prompt", "XiaozhuguangNinimaxH3PromptMultiVideo"].includes(node?.constructor?.name) || node?.type === "XiaozhuguangNinimaxH3PromptNoSkill" || node?.constructor?.name === "XiaozhuguangNinimaxH3PromptNoSkill") {
                         node._syncTargetModel?.();
                     }
                 }

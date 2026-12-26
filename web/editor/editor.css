@@ -183,3 +183,38 @@ input[type=range]:not(#seek)::-moz-range-thumb{width:14px;height:14px;background
 .pose-confirm-footer{padding:12px 16px;border-top:1px solid #444;display:flex;justify-content:center;gap:10px}
 .pose-confirm-footer button{padding:6px 16px;font-size:13px;background:#3a3a3a;color:#ddd;border:1px solid #555;border-radius:4px;cursor:pointer}
 .pose-confirm-footer button:hover{background:#ffffff1a}.pose-confirm-footer .pose-confirm-danger{background:#c0392b;color:#fff;border-color:#a93226;font-weight:bold}.pose-confirm-footer .pose-confirm-danger:hover{background:#a93226}
+body.pose-draw-mode #poseSelection{display:block}
+body.pose-draw-mode #poseMap .pose-joint.drawn circle{stroke:#ffd447;stroke-width:2.5}
+#drawPanel[hidden]{display:none}
+#drawPanel{margin-top:8px;padding:8px;border:1px solid var(--line);border-radius:6px;background:#141d27}
+#drawPanel .hint{margin:0 0 6px;line-height:1.45}
+#drawPanel label{display:flex;align-items:center;gap:6px;margin:4px 0 8px;font-size:13px;color:var(--muted)}
+#drawPanel button{width:100%;padding:5px 8px}
+body.pose-draw-mode #poseSelection{display:block}
+
+
+
+
+
+body.pose-draw-mode #dragModes{opacity:.55;pointer-events:none}
+
+.draw-panel-actions{display:flex;gap:6px}
+.draw-panel-actions button{flex:1;margin-top:0}
+/* 焦点不画高亮边框：点击/空格后元素保持激活但不再出现边框 */
+*:focus,*:focus-visible{outline:none!important;box-shadow:none!important}
+.timeline-wrap:focus-within{outline:none!important;box-shadow:none!important}
+/* 轨道激活高亮：点击轨道后行与标签变色 */
+.keyframe-row.completion-track-active{background:#1b2530;box-shadow:inset 2px 0 0 var(--accent)}
+.keyframe-row.completion-track-active .track-label-text{color:var(--accent);font-weight:600}
+.keyframe-row.completion-track-active .joint-track{background:#223041;box-shadow:inset 0 0 0 1px rgba(167,237,124,.35)}
+/* 悬浮联动：悬停关节时对应轨道与编号提示 */
+.keyframe-row.track-hover{background:#1e2a38}
+.keyframe-row.track-hover .track-label-text{color:#e8f1f8}
+.pose-joint.hovered circle{stroke:#ffffff;stroke-width:2.5}
+/* 悬浮联动：悬停关节时对应轨道与编号提示 */
+.keyframe-row.track-hover{background:#1e2a38}
+.keyframe-row.track-hover .track-label-text{color:#e8f1f8}
+.pose-joint.hovered circle{stroke:#ffffff;stroke-width:2.5}
+.draw-output-toggle{display:flex;align-items:center;gap:6px;font-size:12.5px;color:#c7d5e0;cursor:pointer;margin:2px 0 6px}
+.draw-output-toggle input{accent-color:var(--accent)}
+#status.status-error{color:#ff7b72}

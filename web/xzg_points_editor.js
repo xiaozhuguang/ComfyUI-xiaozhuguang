@@ -1211,7 +1211,7 @@ function wm_ensureViewer(node) {
             return btn;
         };
         const autoTrackBtns = trackDirections.map(([direction, label, title]) => {
-            const btn = mkTrackingBtn(label, `${title}。画好遮罩后 Shift+左键添加跟踪点（优先于独立区域），拖动调整，Shift+右键删除。绿：正常，黄：待确认，红：丢失`);
+            const btn = mkTrackingBtn(label, `${title}。画好遮罩后 Shift+左键添加跟踪点（优先于独立区域），按住 Shift+左键拖动调整，Shift+右键删除。绿：正常，黄：待确认，红：丢失`);
             btn.innerHTML = trackingButtonIcon(direction);
             btn.setAttribute("aria-label", label);
             btn.style.width = "58px";
@@ -1674,7 +1674,7 @@ function wm_ensureViewer(node) {
             e.stopPropagation();
             openMaskHistory();
         };
-        const importMaskBtn = mkTrackingBtn("", "导入遮罩 · 从当前颜色开始分配轨道，替换对应轨道的自动跟踪数据");
+        const importMaskBtn = mkTrackingBtn("", "导入遮罩 · 按有效帧数过滤轨道，替换现有遮罩");
         importMaskBtn.setAttribute("aria-label", "导入遮罩");
         importMaskBtn.innerHTML = '<svg width="24" height="24" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="6" fill="#fff"/><path d="M0 6a6 6 0 0 1 6-6h12v36H6a6 6 0 0 1-6-6z" fill="#000"/><path d="M6 18h18m-5-5 5 5-5 5" fill="none" stroke="#fff" stroke-width="5"/><path d="M6 18h18m-5-5 5 5-5 5" fill="none" stroke="#000" stroke-width="2"/></svg>';
         Object.assign(importMaskBtn.style, {height: "34px", width: "34px", padding: "0", marginLeft: "0", border: "none"});
@@ -1736,9 +1736,15 @@ function wm_ensureViewer(node) {
             e.stopPropagation();
             if (convertTrackBtn.getAttribute("aria-disabled") !== "true") convertTrackingToKeys();
         };
-        trackingDirections.append(...autoTrackBtns, convertTrackBtn);
+        const cloudTrackBtn = mkTrackingBtn("云跟踪", "在闭合曲线内自动采样特征点，从当前帧向两侧跟踪遮罩");
+        cloudTrackBtn.onclick = e => {
+            e.stopPropagation();
+            if (cloudTrackBtn.getAttribute("aria-disabled") !== "true") runMaskTracking(0, true);
+        };
+        trackingDirections.append(...autoTrackBtns, cloudTrackBtn, convertTrackBtn);
         // 导入遮罩 + 锚点数 与右侧三个跟踪按钮之间加一条竖向分割线，区分「导入」和「跟踪」两块
-        trackingGroup.append(divider, importMaskBtn, importAnchorsInput, divider.cloneNode(), trackingDirections, divider.cloneNode());
+        trackingGroup.append(divider, importMaskBtn, importAnchorsInput,
+            divider.cloneNode(), trackingDirections, divider.cloneNode());
         trackBar.appendChild(trackingGroup);
         remainingTracking.style.cssText = "display:flex;align-items:center;gap:calc(4px + var(--toolbar-spacing, 0px));";
         remainingTracking.classList.add("xzg-wmdet-tracking-group");
@@ -1792,7 +1798,7 @@ function wm_ensureViewer(node) {
         };
         for (const button of [
             runBtn, toolBtn, editScopeBtn, ...trackBtns, addTrackBtn, soloBtn, fillEdgesBtn,
-            importMaskBtn, ...autoTrackBtns, convertTrackBtn, undoBtn, redoBtn, clearCurBtn, clearBtn,
+            importMaskBtn, ...autoTrackBtns, cloudTrackBtn, convertTrackBtn, undoBtn, redoBtn, clearCurBtn, clearBtn,
             historyBtn, fullscreenBtn, playbackBtn, resetViewBtn,
         ]) {
             button.classList.add("xzg-wmdet-transparent-button");
@@ -2235,6 +2241,7 @@ function wm_ensureViewer(node) {
         };
         const nodeHandleReach = (node, scale, tangent) => 10 * scale +
             (node.roundness === undefined ? Math.min(26 * scale, tangent) : 52 * scale * node.roundness);
+        let cloudPreview = null;
         const currentPins = () => state.pinDrag?.points ??
             state.trackingPins?.[state.trackId]?.[state.frameIdx]?.points ?? [];
         const trackHasPins = () => {
@@ -2348,6 +2355,40 @@ function wm_ensureViewer(node) {
                 bctx.restore();
                 bctx.setLineDash([]);
             }
+            if (hasTracks && (state.curveDrag || state.rectDrag) && !state.curveDraft) {
+                const frame = editFrame();
+                const pos = ({x, y}) => [videoX + x * cr.width, videoY + y * cr.height];
+                bctx.save();
+                bctx.clip(videoBounds);
+                bctx.lineWidth = controlScale;
+                bctx.setLineDash([5 * controlScale, 4 * controlScale]);
+                for (const index of [frame - 5, frame + 5]) {
+                    if (index < 0 || index >= state.frames.length) continue;
+                    const reference = visibleTrackRegions(state.trackId, index)[0];
+                    if (!reference) continue;
+                    bctx.strokeStyle = index < frame ? "#ff4040" : "#38e66e";
+                    bctx.beginPath();
+                    if (reference.curve?.length) {
+                        const outline = curveOutline(reference.curve, true);
+                        bctx.moveTo(...pos(outline[0]));
+                        for (let i = 0; i < outline.length; i++) {
+                            const a = outline[i], b = outline[(i + 1) % outline.length];
+                            bctx.bezierCurveTo(...pos(a.out), ...pos(b.in), ...pos(b));
+                        }
+                        bctx.closePath();
+                    } else if (reference.poly?.length) {
+                        const [[x, y], ...rest] = reference.poly;
+                        bctx.moveTo(...pos({x, y}));
+                        for (const [x, y] of rest) bctx.lineTo(...pos({x, y}));
+                        bctx.closePath();
+                    } else {
+                        bctx.rect(...pos({x: reference.x1, y: reference.y1}),
+                            (reference.x2 - reference.x1) * cr.width, (reference.y2 - reference.y1) * cr.height);
+                    }
+                    bctx.stroke();
+                }
+                bctx.restore();
+            }
             if (hasBrush) {
                 const pos = p => [cr.left - or.left + p.x * cr.width, cr.top - or.top + p.y * cr.height];
                 bctx.strokeStyle = cc;
@@ -2372,8 +2413,11 @@ function wm_ensureViewer(node) {
                     bctx.bezierCurveTo(...pos(a.out), ...pos(b.in), ...pos(b));
                 }
                 if (closed) bctx.closePath();
+                bctx.save();
+                bctx.lineWidth = 2 * controlScale;
                 if (closed) strokeMask();
                 else bctx.stroke();
+                bctx.restore();
                 if (showCurveCornerGuides()) {
                     bctx.strokeStyle = "#467aff";
                     bctx.setLineDash([5 * lineScale, 4 * lineScale]);
@@ -2491,6 +2535,15 @@ function wm_ensureViewer(node) {
             }
             if (showPins) {
                 const pinScale = canvas.clientWidth ? cr.width / canvas.clientWidth : lineScale;
+                if (cloudPreview && cloudPreview.generation === previewGeneration &&
+                    cloudPreview.trackId === state.trackId && cloudPreview.snapshot === dataWidget.value) {
+                    bctx.fillStyle = "#55d8ff";
+                    const radius = 1.6 * pinScale;
+                    for (const [x, y] of cloudPreview.frames.get(state.frameIdx) ?? []) {
+                        bctx.fillRect(cr.left - or.left + x * cr.width - radius,
+                            cr.top - or.top + y * cr.height - radius, radius * 2, radius * 2);
+                    }
+                }
                 const arm = 7.5 * pinScale;
                 const thickness = 1.5 * pinScale;
                 for (const [x, y, quality] of currentPins()) {
@@ -3905,7 +3958,7 @@ function wm_ensureViewer(node) {
                 Math.min(Math.abs(x), Math.abs(x - width)) <= radius;
             const horizontal = x >= -radius && x <= width + radius &&
                 Math.min(Math.abs(y), Math.abs(y - height)) <= radius;
-            return vertical || horizontal ? {keys:[], cursor:'move'} : null;
+            return vertical || horizontal ? {keys:[], cursor:'default'} : null;
         };
         const canMoveCurve = (curve, p, cr) => {
             if (!insideCurve(curve, p)) return false;
@@ -3943,7 +3996,8 @@ function wm_ensureViewer(node) {
                 const distance = Math.hypot((x - p[0]) * cr.width, (y - p[1]) * cr.height);
                 if (distance < closest) { closest = distance; index = i; }
             });
-            if (index < 0 && (!e.shiftKey || e.button !== 0 || p.slice(0, 2).some(v => v < 0 || v > 1) ||
+            if (!e.shiftKey) return index >= 0;
+            if (index < 0 && (e.button !== 0 || p.slice(0, 2).some(v => v < 0 || v > 1) ||
                 !visibleTrackRegions(state.trackId, state.frameIdx)[0])) return false;
             stopPlay();
             e.preventDefault();
@@ -4004,8 +4058,10 @@ function wm_ensureViewer(node) {
                     hover = anchor ? {kind:"anchor", index:anchorIndex} : {kind:"handle", index:handleIndex};
                     cursor = "move";
                 }
-                else if (!state.curveDraft) {
-                    const rect = curve?.length ? bounds : rectDragTarget(region, p, cr);
+                else if (bounds) {
+                    cursor = bounds.cursor;
+                } else if (!state.curveDraft) {
+                    const rect = curve?.length ? null : rectDragTarget(region, p, cr);
                     if (rect?.keys.length) {
                         cursor=rect.cursor;
                         if (!curve) hover = {kind:"resize", keys:rect.keys};
@@ -4134,10 +4190,12 @@ function wm_ensureViewer(node) {
                     const target = rectDragTarget(visible,p,cr);
                     const selectedCurve = tid === state.trackId && state.shapeSelected ? visible?.curve : null;
                     const controls = selectedCurve?.length ? curveControls(selectedCurve, cr, controlScreenScale()) : null;
-                    const handle = controls && ([...controls.anchors, ...controls.handles].some(point =>
+                    const bounds = controls && curveBoundsTarget(controls.box,p,cr);
+                    const handle = controls && [...controls.anchors, ...controls.handles].some(point =>
                         Math.hypot((point.x-p.x)*cr.width, (point.y-p.y)*cr.height) <
-                            CURVE_CONTROL_HIT_RADIUS * controlScreenScale()) || curveBoundsTarget(controls.box,p,cr));
-                    if (!visible || (!target && !handle && !hitEditableRegion(visible,p,cr))) continue;
+                            CURVE_CONTROL_HIT_RADIUS * controlScreenScale());
+                    if (bounds && !bounds.keys.length && !handle) return;
+                    if (!visible || (!target && !handle && !bounds && !hitEditableRegion(visible,p,cr))) continue;
                     const promoted = !state.manualKeyframes[tid]?.[frame]?.length;
                     const r=promoteVisibleRegion(tid);
                     const curve=r.curve;
@@ -4214,11 +4272,7 @@ function wm_ensureViewer(node) {
                         updateCurveCursor();
                         return;
                     }
-                    if (target) {
-                        state.curveDrag = {curve, kind:'whole', p};
-                        updateCurveCursor();
-                        return;
-                    }
+                    if (target) return;
                 }
                 if (!state.globalEdit && !state.curveDraft && curve?.length >= 2 && !e.altKey) {
                     const hit = hitCurveSegment(curve,p,cr.width,cr.height,!state.curveDraft);
@@ -4397,7 +4451,7 @@ function wm_ensureViewer(node) {
                         for (const q of [anchor,anchor.in,anchor.out]) { q.x+=dx; q.y+=dy; }
                     }
                 } else if (d.kind === 'anchor') {
-                    const dx = p.x-d.p.x, dy = p.y-d.p.y;
+                    const dx = (p.x - d.p.x) * .8, dy = (p.y - d.p.y) * .8;
                     if (!state.curveDraft && isImportedCurveTrack() && a.roundness === undefined) {
                         d.curve.forEach((node, i) => {
                             const base = d.original[i];
@@ -4748,11 +4802,12 @@ function wm_ensureViewer(node) {
 
         const openWorkspace = () => {
             const parent = container.parentElement;
-            if (!parent) return;
+            if (workspace || !parent) return;
             closeBarMenu();
             const anchor = document.createComment("xzg-video-mask-workspace");
             parent.insertBefore(anchor, container);
             const overlay = document.createElement("div");
+            overlay.dataset.xzgMaskTrackingWorkspace = "";
             overlay.style.cssText = "position:fixed;inset:0;z-index:1000000;display:flex;box-sizing:border-box;padding:14px;background:#0f1011;";
             overlay.addEventListener("pointerdown", e => e.stopPropagation());
             workspace = {anchor, overlay, style: container.style.cssText};
@@ -4788,8 +4843,10 @@ function wm_ensureViewer(node) {
             else if (state.curveDraft || state.curveDrag || state.rectDrag) cancelCurve();
             else closeWorkspace();
         };
+        node.xzgOpenMaskTrackingFullscreen = openWorkspace;
         window.addEventListener("keydown", onWorkspaceEscape, true);
         chainCallback(node, "onRemoved", () => {
+            delete node.xzgOpenMaskTrackingFullscreen;
             closeWorkspace();
             window.removeEventListener("keydown", onWorkspaceEscape, true);
         });
@@ -5148,6 +5205,8 @@ function wm_ensureViewer(node) {
                 visibleTrackRegions(state.trackId, state.frameIdx)[0]);
             const canGoBack = state.frameIdx > 0;
             const canGoForward = state.frameIdx < state.frames.length - 1;
+            cloudTrackBtn.setAttribute("aria-disabled", String(busy || state.pinDrag != null || !canTrack ||
+                !(canGoBack || canGoForward) || !visibleTrackRegions(state.trackId, state.frameIdx)[0]?.curve?.length));
             for (const [index, [direction]] of trackDirections.entries()) {
                 const hasFrames = direction < 0 ? canGoBack : direction > 0 ? canGoForward : canGoBack || canGoForward;
                 autoTrackBtns[index].setAttribute("aria-disabled", String(Boolean(trackingRequest || editing || !canTrack || !hasFrames)));
@@ -5179,7 +5238,7 @@ function wm_ensureViewer(node) {
             }
             return spans;
         };
-        const runMaskTracking = async direction => {
+        const runMaskTracking = async (direction, cloud = false) => {
             const {trackId, frameIdx: start, srcKey: videoId} = state;
             const keys = state.manualKeyframes[trackId] || {};
             const source = visibleTrackRegions(trackId, start)[0];
@@ -5191,6 +5250,7 @@ function wm_ensureViewer(node) {
                 trackingNotice("请在当前轨道画好遮罩，再从这一帧开始跟踪", "warn");
                 return;
             }
+            if (cloud && !source.curve?.length) return;
             const spans = trackingSpans(direction, start, keys);
             if (!spans.length) {
                 trackingNotice("该方向没有可跟踪的帧，已保留关键帧和自然过渡");
@@ -5199,18 +5259,18 @@ function wm_ensureViewer(node) {
             const area = state.trackingAreas?.[trackId]?.[start];
             const corners = ({x1, y1, x2, y2}) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
             const outline = source.poly || corners(source);
-            const pins = currentPins().filter(p => p[2] !== 0).map(([x, y]) => [x, y]);
-            if (!pins.length && currentPins().length) {
-                trackingNotice("跟踪点已全部丢失，请拖动红点修正位置或清空跟踪点", "warn");
+            const pins = cloud ? [] : currentPins().filter(p => p[2] !== 0).map(([x, y]) => [x, y]);
+            if (!cloud && !pins.length && currentPins().length) {
+                trackingNotice("跟踪点已全部丢失，请按住 Shift+左键拖动红点修正位置，或清空跟踪点", "warn");
                 return;
             }
-            const polygon = area && !pins.length ? corners(area) : outline;
+            const polygon = !cloud && area && !pins.length ? corners(area) : outline;
             const generation = previewGeneration;
             const snapshot = dataWidget.value;
             const controller = new AbortController();
             trackingRequest = controller;
             const buttonIndex = trackDirections.findIndex(([step]) => step === direction);
-            const button = autoTrackBtns[buttonIndex];
+            const button = cloud ? cloudTrackBtn : autoTrackBtns[buttonIndex];
             const total = spans.reduce((sum, span) => sum + Math.abs(span.end - start), 0);
             const updateProgress = processed => {
                 trackingProgress.value = Math.max(trackingProgress.value, processed);
@@ -5261,7 +5321,7 @@ function wm_ensureViewer(node) {
                         method: "POST",
                         headers: {"Content-Type": "application/json"},
                         body: JSON.stringify({video_id: videoId, first_frame: previewFirstFrame, start, end, polygon, job,
-                            pins: pins.length ? pins : undefined}),
+                            pins: pins.length ? pins : undefined, cloud: cloud || undefined}),
                         signal: controller.signal,
                     });
                     if (response.status === 404) throw new Error("请重启 ComfyUI 后端并重新加载视频");
@@ -5269,6 +5329,8 @@ function wm_ensureViewer(node) {
                     if (!response.ok) throw new Error(result.error || "跟踪请求失败");
                     if (pins.length && result.pins?.length !== result.transforms.length)
                         throw new Error("请重启 ComfyUI 后端以启用手动跟踪点");
+                    if (cloud && result.cloud_frames?.length !== result.transforms.length)
+                        throw new Error("请重启 ComfyUI 后端以启用云跟踪");
                     clearInterval(progressTimer);
                     completed += result.transforms.length;
                     updateProgress(completed);
@@ -5291,7 +5353,7 @@ function wm_ensureViewer(node) {
                     for (let frame = start + step; frame !== end + step; frame += step) {
                         if (keys[frame]?.length) continue;
                         delete frames[state.sampleIdx[frame] ?? frame];
-                        if (!state.trackingPins?.[trackId]?.[frame]?.manual)
+                        if (!cloud && !state.trackingPins?.[trackId]?.[frame]?.manual)
                             delete state.trackingPins?.[trackId]?.[frame];
                     }
                     const projectRegion = matrix => {
@@ -5397,8 +5459,17 @@ function wm_ensureViewer(node) {
                 }
                 state.autoTracking = {...state.autoTracking, video_id: videoId, tracks};
                 if (pins.length && results.some(({result}) => result.reliable.includes(false)))
-                    trackingNotice("部分帧跟踪失败，时间轴已淡化。可拖动红点修正后继续跟踪。", "warn");
+                    trackingNotice("部分帧跟踪失败，时间轴已淡化。可按住 Shift+左键拖动红点修正后继续跟踪。", "warn");
                 writeData();
+                if (cloud) {
+                    const frames = new Map([[start, results[0].result.cloud_start]]);
+                    for (const {step, result} of results) {
+                        result.cloud_frames.forEach((points, index) => {
+                            frames.set(start + step * (index + 1), points);
+                        });
+                    }
+                    cloudPreview = {frames, trackId, generation, snapshot: dataWidget.value};
+                }
                 void saveMaskVersion(dataWidget.value);
                 if (direction && state.trackId === trackId && state.frameIdx === start) {
                     showFrame(start + direction * results[0].result.transforms.length);
@@ -5414,9 +5485,15 @@ function wm_ensureViewer(node) {
                 container.classList.remove("xzg-wmdet-tracking");
                 button.classList.remove("xzg-wmdet-tracking-active");
                 refreshTrackingButtons();
-                button.innerHTML = trackingButtonIcon(direction);
-                button.setAttribute("aria-label", trackDirections[buttonIndex][1]);
+                if (cloud) button.textContent = "云跟踪";
+                else button.innerHTML = trackingButtonIcon(direction);
+                button.setAttribute("aria-label", cloud ? "云跟踪" : trackDirections[buttonIndex][1]);
             }
+        };
+        node.xzgStartMaskTracking = () => {
+            if (trackingRequest || state.curveDraft || state.curveDrag || state.rectDrag ||
+                state.drawing || state.trackingAreaDraft || state.pinDrag) return;
+            runMaskTracking(0);
         };
         const resetEditScopeOnReconnect = () => {
             if (!state.globalEdit) return;
@@ -5426,6 +5503,7 @@ function wm_ensureViewer(node) {
         api.addEventListener("reconnected", resetEditScopeOnReconnect);
         chainCallback(node, "onRemoved", () => {
             api.removeEventListener("reconnected", resetEditScopeOnReconnect);
+            delete node.xzgStartMaskTracking;
             trackingRequest?.abort();
         });
         const applyMaskImport = message => {
@@ -5437,10 +5515,17 @@ function wm_ensureViewer(node) {
                 trackingNotice("当前正在编辑或跟踪，请结束后重新导入遮罩", "warn");
                 return;
             }
-            const imported = Object.entries(payload.tracks ??
-                (payload.regions && Object.keys(payload.regions).length ? {0: payload.regions} : {}));
-            if (!imported.length) {
+            const candidates = Object.entries(payload.tracks ?? (payload.regions ? {0: payload.regions} : {}))
+                .filter(([, regions]) => Object.keys(regions).length);
+            if (!candidates.length) {
                 trackingNotice("外部遮罩中没有可转换的闭合轮廓", "warn");
+                return;
+            }
+            const minFrames = 10;
+            const imported = candidates.filter(([, regions]) => Object.keys(regions).length >= minFrames);
+            const skipped = candidates.length - imported.length;
+            if (!imported.length) {
+                trackingNotice(`没有轨道达到 ${minFrames} 个有效帧，已保留现有遮罩`, "warn");
                 return;
             }
             // 导入是「整体替换」语义：先把现有绘制内容（关键帧/曲线/留空/跟踪点/跟踪区域）
@@ -5484,6 +5569,7 @@ function wm_ensureViewer(node) {
             refreshTrackBtns();
             writeData();
             redraw();
+            if (skipped) trackingNotice(`已过滤 ${skipped} 条少于 ${minFrames} 个有效帧的轨道`);
         };
         let previewKey;
         let removed = false;

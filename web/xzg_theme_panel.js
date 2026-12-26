@@ -20,7 +20,6 @@ const XZG_EXPORT_CATEGORIES = [
     ["mediaLibrary", "资源媒体库图片", "Media Library Images", "服务端持久化", "Server-backed"],
     ["audioLibrary", "资源媒体库音频", "Media Library Audio", "服务端持久化", "Server-backed"],
     ["videoLibrary", "资源媒体库视频", "Media Library Videos", "服务端持久化", "Server-backed"],
-    ["poseLibrary", "姿势库", "Pose Library", "本地持久化", "Locally stored"],
     ["loraLibrary", "LoRA 管理资料（含缩略图）", "LoRA Library (with thumbnails)", "本地持久化", "Locally stored"],
     ["launcherAppearance", "启动器外观（字体、配色和皮肤）", "Launcher appearance (fonts, colors and skins)", "本地持久化", "Locally stored"],
     ["notes", "记事本", "Notepad", "已云端持久化", "Cloud-backed"],
@@ -35,7 +34,6 @@ function xzgExportCategoryForKey(key) {
     // Internal cloud snapshots combine several selectable categories; omit them from export
     // so they cannot smuggle unchecked categories into an otherwise granular backup.
     if (key === "xzg_vram_settings") return null;
-    if (key === "xzg_pose_library_categories") return "poseLibrary";
     if (key === "xzg_favorites_state" || key === "xzg_ui_state") return null;
     if (key === "xzg_audio_media_library_geometry") return "audioLibrary";
     if (key === "xzg_video_media_library_geometry") return "videoLibrary";
@@ -2485,34 +2483,6 @@ window.XZGThemePanel = {
         }
     },
 
-    openPoseLibraryTransferDialog({ onImported = null } = {}) {
-        this._ensureGlobalDialogCSS();
-        const overlay = document.createElement("div");
-        overlay.className = "xzg-modal-overlay";
-        overlay.style.zIndex = "2147483647";
-        overlay.innerHTML = `<div class="xzg-modal-dialog">
-            <div class="xzg-modal-title">${xzgT("导入／导出姿势库", "Import / Export Pose Library")}</div>
-            <div class="xzg-modal-body">${xzgT("包含姿势、缩略图及分类设置，使用小珠光统一 ZIP 备份格式。导入后存回当前用户的姿势库目录。", "Includes poses, thumbnails and categories in XZG ZIP backup format. Imports use the current user's pose library folder.")}</div>
-            <div class="xzg-modal-footer">
-                <button type="button" class="xzg-modal-btn" data-action="cancel">${xzgT("取消", "Cancel")}</button>
-                <button type="button" class="xzg-modal-btn" data-action="import">${xzgT("导入姿势库", "Import Pose Library")}</button>
-                <button type="button" class="xzg-modal-btn" data-action="export">${xzgT("导出姿势库", "Export Pose Library")}</button>
-            </div></div>`;
-        const close = () => overlay.remove();
-        overlay.querySelector('[data-action="cancel"]').onclick = close;
-        overlay.onclick = event => { if (event.target === overlay) close(); };
-        overlay.querySelector('[data-action="import"]').onclick = () => {
-            close();
-            this.openConfigImportPicker({ poseLibraryOnly: true, onImported });
-        };
-        overlay.querySelector('[data-action="export"]').onclick = async () => {
-            close();
-            try { await this.exportAllConfig({ poseLibraryOnly: true }); }
-            catch (error) { alert(xzgT("导出姿势库失败：", "Pose library export failed: ") + error.message); }
-        };
-        document.body.appendChild(overlay);
-    },
-
     /** 从 XZG 顶部按钮的右键菜单打开统一配置导入/导出入口。 */
     async openConfigTransferDialog() {
         this._ensureGlobalDialogCSS();
@@ -2724,7 +2694,7 @@ window.XZGThemePanel = {
     },
 
     /** 选择并应用统一配置文件。 */
-    openConfigImportPicker({ poseLibraryOnly = false, onImported = null } = {}) {
+    openConfigImportPicker() {
         const input = document.createElement("input");
         input.type = "file";
         input.accept = ".zip,.json,application/zip,application/json";
@@ -2745,14 +2715,8 @@ window.XZGThemePanel = {
                 } else {
                     obj = JSON.parse(await file.text());
                 }
-                const result = await this.importAllConfig(obj, archiveToken, { poseLibraryOnly });
+                const result = await this.importAllConfig(obj, archiveToken);
                 if (result?.applied) {
-                    if (poseLibraryOnly) {
-                        await onImported?.(result);
-                        const count = result.restoredPoses || { imported: 0, skipped: 0 };
-                        alert(xzgT(`姿势库导入完成：新增 ${count.imported} 个，跳过 ${count.skipped} 个。`, `Pose library imported: ${count.imported} added, ${count.skipped} skipped.`));
-                        return;
-                    }
                     const parts = [];
                     if (result.appliedXzgConfig || result.appliedNotes) parts.push(xzgT('小珠光配置', 'Xiaozhuguang config'));
                     if (result.appliedComfySettings) parts.push(xzgT('ComfyUI 设置', 'ComfyUI settings'));
@@ -2760,7 +2724,6 @@ window.XZGThemePanel = {
                     if (result.restoredVideoCount != null) parts.push(xzgT(`媒体库 ${result.restoredVideoCount} 个视频`, `Media library: ${result.restoredVideoCount} videos`));
                     if (result.restoredMediaCount != null) parts.push(xzgT(`媒体库 ${result.restoredMediaCount} 张图片`, `Media library: ${result.restoredMediaCount} images`));
                     if (result.restoredTextBoxPreviews != null) parts.push(xzgT(`文本框缩略图 ${result.restoredTextBoxPreviews} 张`, `Text-box previews: ${result.restoredTextBoxPreviews}`));
-                    if (result.restoredPoses != null) parts.push(xzgT(`姿势库新增 ${result.restoredPoses.imported} 个`, `Pose library: ${result.restoredPoses.imported} added`));
                     if (result.restoredLoras != null) parts.push(xzgT(`LoRA 资料 ${result.restoredLoras} 条`, `LoRA library: ${result.restoredLoras} records`));
                     if (result.restoredLauncherFiles != null) parts.push(xzgT("启动器外观", "Launcher appearance"));
                     const launcherHint = result.restoredLauncherFiles != null
@@ -2874,7 +2837,6 @@ window.XZGThemePanel = {
         if (obj.videoLibrary && Array.isArray(obj.videoLibrary.files)) available.videoLibrary = true;
         if (obj.audioLibrary && Array.isArray(obj.audioLibrary.files)) available.audioLibrary = true;
         if (obj.textBoxPreviews && Array.isArray(obj.textBoxPreviews.files)) available.textBoxGodPresets = true;
-        if (obj.poseLibrary && typeof obj.poseLibrary === "object") available.poseLibrary = true;
         if (obj.loraLibrary && typeof obj.loraLibrary === "object") available.loraLibrary = true;
         if (hasArchive && obj.launcherAppearance?.files?.length) available.launcherAppearance = true;
         available.comfy = !!(obj.comfySettings && Object.keys(obj.comfySettings).length);
@@ -2882,11 +2844,9 @@ window.XZGThemePanel = {
     },
 
     // ====== 小珠光统一配置导出 / 导入（覆盖收藏 / 工作流 / 快速连线 / 隐藏菜单 / 主题 / 备注 / ComfyUI设置 等所有模块） ======
-    async exportAllConfig({ poseLibraryOnly = false } = {}) {
+    async exportAllConfig() {
         // 1) 先弹导出选项，等用户确认各模块的勾选
-        const opt = poseLibraryOnly
-            ? { categories: { poseLibrary: true }, includeComfySettings: false }
-            : await this.showExportDialog();
+        const opt = await this.showExportDialog();
         if (!opt) return; // 用户取消
         const selected = opt.categories || Object.fromEntries(XZG_EXPORT_CATEGORIES.map(([id]) => [id, true]));
         const includeNotes = selected.notes === true;
@@ -2921,9 +2881,6 @@ window.XZGThemePanel = {
         }
 
         let ls = {};
-        if (selected.poseLibrary && localStorage.getItem("xzg_pose_library_categories") == null) {
-            await cloudLoad("xzg_pose_library_categories", { fallbackValue: { added: [], hidden: [] } });
-        }
         // 逐键按导出类别筛选，避免此前前缀匹配把未勾选类别也写进备份。
         for (let i = 0; i < localStorage.length; i++) {
             const key = localStorage.key(i);
@@ -3044,7 +3001,6 @@ window.XZGThemePanel = {
             videoLibrary: videoLibrary,
             audioLibrary: audioLibrary,
             textBoxPreviews: selected.textBoxGodPresets ? {} : null,
-            poseLibrary: selected.poseLibrary ? {} : null,
             loraLibrary: selected.loraLibrary ? {} : null,
             launcherAppearance: selected.launcherAppearance ? {} : null,
             folderDialogGeometry: folderDialogGeometry
@@ -3072,7 +3028,7 @@ window.XZGThemePanel = {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
 
-    async importAllConfig(obj, archive = null, { poseLibraryOnly = false } = {}) {
+    async importAllConfig(obj, archive = null) {
         if (!obj || typeof obj !== "object") throw new Error("not an object");
         if (obj.format && obj.format !== "xiaozhuguang-config") {
             throw new Error("unknown format: " + obj.format);
@@ -3081,12 +3037,7 @@ window.XZGThemePanel = {
         const NOTES_KEY = "xiaozhuguang.notes";
 
         // 与导出共享分类和编号，先过滤载荷，后续写入和运行时恢复仅接触勾选项。
-        if (poseLibraryOnly && (!archive || !obj.poseLibrary)) {
-            throw new Error(xzgT("请选择包含姿势库的 ZIP 备份文件。", "Select a ZIP backup containing a pose library."));
-        }
-        const opt = poseLibraryOnly
-            ? { categories: { poseLibrary: true }, includeComfySettings: false }
-            : await this.showImportDialog(obj, !!archive);
+        const opt = await this.showImportDialog(obj, !!archive);
         if (!opt) return { applied: false };
         const selected = opt.categories;
         obj = {
@@ -3099,7 +3050,6 @@ window.XZGThemePanel = {
             mediaLibrary: selected.mediaLibrary ? obj.mediaLibrary : null,
             videoLibrary: selected.videoLibrary ? obj.videoLibrary : null,
             audioLibrary: selected.audioLibrary ? obj.audioLibrary : null,
-            poseLibrary: selected.poseLibrary ? obj.poseLibrary : null,
             loraLibrary: selected.loraLibrary ? obj.loraLibrary : null,
             launcherAppearance: selected.launcherAppearance ? obj.launcherAppearance : null,
             folderDialogGeometry: selected.mediaLibrary ? obj.folderDialogGeometry : null,
@@ -3115,23 +3065,19 @@ window.XZGThemePanel = {
         let restoredVideoCount = null;
         let restoredAudioCount = null;
         let restoredTextBoxPreviews = null;
-        let restoredPoses = null;
         let restoredLoras = null;
         let restoredLauncherFiles = null;
         const restoreImages = !!(obj.mediaLibrary && Array.isArray(obj.mediaLibrary.files));
         const restoreVideos = !!(obj.videoLibrary && Array.isArray(obj.videoLibrary.files));
         const restoreAudio = !!(obj.audioLibrary && Array.isArray(obj.audioLibrary.files));
         const restoreTextBoxPreviews = !!(selected.textBoxGodPresets && obj.textBoxPreviews && Array.isArray(obj.textBoxPreviews.files));
-        const restorePoseLibrary = !!(selected.poseLibrary && obj.poseLibrary);
         const restoreLoraLibrary = !!(selected.loraLibrary && obj.loraLibrary);
         const restoreLauncherAppearance = !!(archive && selected.launcherAppearance && obj.launcherAppearance?.files?.length);
         if (restoreLoraLibrary && !archive) throw new Error(xzgT("LoRA 资料需要 ZIP 备份文件", "LoRA library requires a ZIP backup."));
-        if (restorePoseLibrary && !archive) throw new Error(xzgT("姿势库需要 ZIP 备份文件", "Pose library requires a ZIP backup."));
-        const archiveResult = archive && (restoreImages || restoreVideos || restoreAudio || restoreTextBoxPreviews || restorePoseLibrary || restoreLoraLibrary || restoreLauncherAppearance)
-            ? await this.uploadConfigArchive(archive, true, { mediaLibrary: restoreImages, videoLibrary: restoreVideos, audioLibrary: restoreAudio, textBoxPreviews: restoreTextBoxPreviews, poseLibrary: restorePoseLibrary, loraLibrary: restoreLoraLibrary, launcherAppearance: restoreLauncherAppearance })
+        const archiveResult = archive && (restoreImages || restoreVideos || restoreAudio || restoreTextBoxPreviews || restoreLoraLibrary || restoreLauncherAppearance)
+            ? await this.uploadConfigArchive(archive, true, { mediaLibrary: restoreImages, videoLibrary: restoreVideos, audioLibrary: restoreAudio, textBoxPreviews: restoreTextBoxPreviews, loraLibrary: restoreLoraLibrary, launcherAppearance: restoreLauncherAppearance })
             : null;
         if (restoreTextBoxPreviews && archiveResult) restoredTextBoxPreviews = archiveResult.restoredTextBoxPreviews ?? 0;
-        if (restorePoseLibrary && archiveResult) restoredPoses = archiveResult.restoredPoses ?? { imported: 0, skipped: 0, total: 0 };
         if (restoreLoraLibrary && archiveResult) restoredLoras = archiveResult.restoredLoras ?? 0;
         if (restoreLauncherAppearance && archiveResult) restoredLauncherFiles = archiveResult.restoredLauncherFiles;
         if (restoreVideos) {
@@ -3236,17 +3182,16 @@ window.XZGThemePanel = {
         }
 
         // ============ 2) 导入小珠光配置（除 notes 外的所有 localStorage，以及收藏预览） ============
-        let importedXzg = mediaRestored || restoredVideoCount != null || restoredAudioCount != null || restoredTextBoxPreviews != null || restoredPoses != null || restoredLoras != null;
+        let importedXzg = mediaRestored || restoredVideoCount != null || restoredAudioCount != null || restoredTextBoxPreviews != null || restoredLoras != null;
         if (includeXzg) {
             if (obj.localStorage && typeof obj.localStorage === "object") {
                 for (const k in obj.localStorage) {
                     // notes 已在上面单独按 includeNotes 决策导入，此处跳过避免强制覆盖
                     if (k === NOTES_KEY) continue;
                     try { localStorage.setItem(k, obj.localStorage[k]); } catch (e) {}
-                    if (k === "xzg_pose_library_categories" || k === DISPLAY_HISTORY_KEY) {
+                    if (k === DISPLAY_HISTORY_KEY) {
                         try {
                             await cloudSave(k, JSON.parse(obj.localStorage[k]));
-                            if (k === "xzg_pose_library_categories") window.dispatchEvent(new CustomEvent("xzg-pose-categories-changed"));
                         }
                         catch (e) { console.warn("[XZG] Failed to persist imported data:", k, e); }
                     }
@@ -3455,7 +3400,6 @@ window.XZGThemePanel = {
             restoredVideoCount: restoredVideoCount,
             restoredAudioCount: restoredAudioCount,
             restoredTextBoxPreviews: restoredTextBoxPreviews,
-            restoredPoses: restoredPoses,
             restoredLoras: restoredLoras,
             restoredLauncherFiles: restoredLauncherFiles
         };

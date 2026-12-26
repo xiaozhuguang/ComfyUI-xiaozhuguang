@@ -108,17 +108,25 @@ export function xzgBuildPreviewActionSettings(container, node, actions, sortable
     const checks = new Map();
     const colorInputs = new Map();
     const sizeInputs = new Map();
+    // 数字输入框聚焦态样式：白色 1px 边框，去掉浏览器默认 outline
+    if (!document.getElementById("xzg-num-input-style")) {
+        const style = document.createElement("style");
+        style.id = "xzg-num-input-style";
+        style.textContent = ".xzg-num-input:focus{outline:none;border-color:#fff;}";
+        document.head.append(style);
+    }
     // 「标签间距」输入框：放在可排序列表外层（列表 re-render 会清空子元素），取消时可还原
     const gapRow = document.createElement("div");
     gapRow.style.cssText = "display:flex;align-items:center;gap:8px;padding:6px 0 2px;";
     const gapLabel = document.createElement("label");
     gapLabel.textContent = xzgT("标签间距", "Label spacing");
     gapLabel.title = xzgT("悬浮按钮之间的间距（像素），随节点大小自适应缩放", "Spacing between floating buttons (px), auto-scales with node size");
-    gapLabel.style.cssText = "flex:1;cursor:default;";
+    gapLabel.style.cssText = "cursor:default;";
     const gapInput = document.createElement("input");
     gapInput.type = "number"; gapInput.min = "0"; gapInput.max = "40"; gapInput.step = "1";
+    gapInput.className = "xzg-num-input";
     gapInput.value = String(xzgGetPreviewButtonGap(node));
-    gapInput.style.cssText = "width:52px;box-sizing:border-box;";
+    gapInput.style.cssText = "width:52px;box-sizing:border-box;background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:2px;padding:2px 4px;font-size:12px;text-align:center;";
     gapInput.addEventListener("input", () => onGap?.(Math.max(0, Math.min(40, Number(gapInput.value) || 0))));
     gapRow.append(gapLabel, gapInput);
     if (container.parentElement) container.parentElement.insertBefore(gapRow, container);
@@ -132,7 +140,7 @@ export function xzgBuildPreviewActionSettings(container, node, actions, sortable
             const picker = document.createElement("input"); picker.type = "color"; picker.title = xzgT("字体颜色", "Text color"); picker.value = /^#[0-9a-f]{6}$/i.test(actionColor) ? actionColor : "#ffffff"; picker.style.cssText = "width:42px;height:28px;padding:2px;cursor:pointer;";
             colorInputs.set(id, picker);
             picker.addEventListener("input", () => onColors?.(checks, ordered.map(action => action.id), Number(node.properties?.xzg_preview_button_font_size ?? 14), Object.fromEntries([...colorInputs].map(([key, input]) => [key, input.value])), Object.fromEntries([...sizeInputs].map(([key, input]) => [key, Number(input.value)]))));
-            const sizeInput = document.createElement("input"); sizeInput.type = "number"; sizeInput.min = "9"; sizeInput.max = "48"; sizeInput.step = "1"; sizeInput.title = xzgT("该标签字体大小", "Font size for this label"); sizeInput.value = String(node.properties?.xzg_preview_button_font_sizes?.[id] ?? node.properties?.xzg_preview_button_font_size ?? defaultSize ?? 14); sizeInput.style.cssText = "width:52px;box-sizing:border-box;";
+            const sizeInput = document.createElement("input"); sizeInput.type = "number"; sizeInput.min = "9"; sizeInput.max = "48"; sizeInput.step = "1"; sizeInput.className = "xzg-num-input"; sizeInput.title = xzgT("该标签字体大小", "Font size for this label"); sizeInput.value = String(node.properties?.xzg_preview_button_font_sizes?.[id] ?? node.properties?.xzg_preview_button_font_size ?? defaultSize ?? 14); sizeInput.style.cssText = "width:52px;box-sizing:border-box;background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:2px;padding:2px 4px;font-size:12px;text-align:center;";
             sizeInputs.set(id, sizeInput);
             sizeInput.addEventListener("input", () => onSizes?.(checks, ordered.map(action => action.id), Number(node.properties?.xzg_preview_button_font_size ?? 14), Object.fromEntries([...colorInputs].map(([key, input]) => [key, input.value])), Object.fromEntries([...sizeInputs].map(([key, input]) => [key, Math.max(9, Math.min(48, Number(input.value) || 12))]))));
             const caption = document.createElement("label");

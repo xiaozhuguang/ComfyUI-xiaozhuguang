@@ -76,7 +76,8 @@ async def track_manual_mask(request):
         try:
             result = await asyncio.to_thread(track_outline, image, entry["idx"],
                                              payload.get("start"), payload.get("end"),
-                                             payload.get("polygon"), progress, payload.get("pins"))
+                                             payload.get("polygon"), progress, payload.get("pins"),
+                                             cloud=payload.get("cloud") is True)
         finally:
             if job:
                 _TRACK_PROGRESS.pop(job, None)

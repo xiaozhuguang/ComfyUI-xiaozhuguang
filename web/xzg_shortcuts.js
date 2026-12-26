@@ -5,12 +5,24 @@ import { app } from "../../scripts/app.js";
 /**
  * 小珠光自定义快捷键
  * - 配置持久化在 ComfyUI 用户目录，所有浏览器共享
- * - 首次安装不自动绑定按键，避免占用用户已有快捷键
+ * - 遮罩跟踪默认使用 S，仅在选中视频遮罩手工跟踪节点时生效
  * - 支持为"执行工作流"等动作绑定额外快捷键（如 Ctrl+D）
  * - 不覆盖 ComfyUI 原生 Ctrl+Enter，仅追加
  */
 
 const SHORTCUTS_API = "/xzg/shortcuts";
+const FIT_GROUP_ACTION = "fit_group_to_nodes";
+const DEFAULT_FIT_GROUP_SHORTCUT = { action: FIT_GROUP_ACTION, key: "R", ctrl: true, label: "Ctrl+R" };
+const MASK_TRACKING_ACTION = "start_mask_tracking";
+const MASK_FULLSCREEN_ACTION = "open_mask_tracking_fullscreen";
+const MASK_SHORTCUT_METHODS = {
+    [MASK_TRACKING_ACTION]: "xzgStartMaskTracking",
+    [MASK_FULLSCREEN_ACTION]: "xzgOpenMaskTrackingFullscreen",
+};
+const DEFAULT_MASK_SHORTCUTS = [
+    { action: MASK_TRACKING_ACTION, key: "S", label: "S" },
+    { action: MASK_FULLSCREEN_ACTION, key: "G", label: "G" },
+];
 
 /** 获取鼠标在画布上的坐标（优先用 LiteGraph 内部维护的 graph_mouse，兜底自行转换） */
 function getCanvasMouse() {
@@ -195,6 +207,14 @@ const ACTION_HANDLERS = {
         }
     },
 
+    [FIT_GROUP_ACTION]: (event) => {
+        const group = window.XZGGroup;
+        const target = group?.getGroupFitTarget?.();
+        if (!target?.gid) return false;
+        if (!event.repeat) group.fitGroupToNodes(target.gid, target.selectedNodes);
+        return true;
+    },
+
     /** 官方中断（Comfy.Interrupt 命令，等价于菜单栏"中断"按钮） */
     interrupt: () => {
         try {
@@ -257,9 +277,12 @@ const ACTION_HANDLERS = {
 
 
 const ACTION_LABELS = {
+    [MASK_TRACKING_ACTION]: "双向跟踪选中的视频遮罩",
+    [MASK_FULLSCREEN_ACTION]: "视频遮罩手工跟踪 · 全屏编辑",
     queue_prompt: "执行工作流 (Queue Prompt)",
     queue_selected: "执行选中节点 (Queue Selected)",
     queue_group_at_mouse: "执行鼠标所在编组节点 (Queue Group)",
+    [FIT_GROUP_ACTION]: "适应编组节点（所选节点或鼠标所在编组）",
     interrupt: "中断 (Interrupt)",
     clear_pending_tasks: "清除待处理任务 (Clear Pending Tasks)",
     convert_to_subgraph: "选区转换为子图 (Convert to Subgraph)",
@@ -271,8 +294,16 @@ const ACTION_LABELS = {
 };
 
 // 快捷键配置（运行时）
-let shortcuts = [];
+let shortcuts = [...DEFAULT_MASK_SHORTCUTS, DEFAULT_FIT_GROUP_SHORTCUT];
 let initialized = false;
+
+function withDefaultShortcuts(list) {
+    const actions = new Set(list.map(s => s?.action));
+    const defaults = DEFAULT_MASK_SHORTCUTS.filter(s => !actions.has(s.action));
+    const fitKeyTaken = list.some(s => s?.key && shortcutToText(s) === DEFAULT_FIT_GROUP_SHORTCUT.label);
+    if (!actions.has(FIT_GROUP_ACTION) && !fitKeyTaken) defaults.push(DEFAULT_FIT_GROUP_SHORTCUT);
+    return [...list, ...defaults];
+}
 
 /** 将快捷键对象序列化为显示文本，如 "Ctrl+D" */
 function shortcutToText(s) {
@@ -322,7 +353,7 @@ async function loadShortcuts() {
         const res = await api.fetchApi(SHORTCUTS_API, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
-        const list = Array.isArray(data.shortcuts) ? data.shortcuts : [];
+        const list = withDefaultShortcuts(Array.isArray(data.shortcuts) ? data.shortcuts : []);
         shortcuts = list.filter(s => s && s.key);
         return list;
     } catch (e) {
@@ -342,7 +373,7 @@ async function saveShortcuts(list) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `HTTP ${res.status}`);
     }
-    shortcuts = list.filter(s => s && s.key);
+    shortcuts = withDefaultShortcuts(list).filter(s => s && s.key);
 }
 
 /** 全局 keydown 监听（capture 阶段，优先于输入框判断） */
@@ -367,9 +398,9 @@ function onKeyDown(e) {
     const t = e.target;
     let inField = false;
     if (t) {
-        const ce = t.closest("[contenteditable]");
+        const ce = t.closest?.("[contenteditable]");
         inField = !!(
-            t.closest("input, textarea, select, .property_value") ||
+            t.closest?.("input, textarea, select, .property_value") ||
             t.isContentEditable ||
             (ce && ce.isContentEditable)
         );
@@ -377,8 +408,27 @@ function onKeyDown(e) {
 
     for (const s of shortcuts) {
         if (!matchShortcut(e, s)) continue;
+        if (Object.hasOwn(MASK_SHORTCUT_METHODS, s.action)) {
+            if (inField || e.defaultPrevented || editor && !editor._destroyed) continue;
+            if (s.action === MASK_FULLSCREEN_ACTION && document.querySelector("[data-xzg-mask-tracking-workspace], dialog[open]")) continue;
+            const method = MASK_SHORTCUT_METHODS[s.action];
+            const graph = app.canvas?.graph ?? app.graph;
+            const selected = graph?._nodes?.filter(node => node.selected && node.type === "VideoWatermarkDetector" &&
+                node.mode !== 2 && node.mode !== 4 && typeof node[method] === "function");
+            if (selected?.length !== 1) continue;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (!e.repeat) selected[0][method]();
+            return;
+        }
         const handler = ACTION_HANDLERS[s.action];
         if (!handler) continue;
+        if (s.action === FIT_GROUP_ACTION) {
+            if (inField || e.defaultPrevented || (editor && !editor._destroyed) || !handler(e)) continue;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+        }
         // 输入框内：
         // - 裸键（无修饰键）：完全放行，交给输入框正常输入字符；
         // - 带修饰键的组合（如 Ctrl+D）：仍阻止浏览器默认行为（如收藏当前页），但不触发动作。
@@ -459,7 +509,7 @@ async function openSettingsDialog() {
                 <h3 style="margin:0;font-size:18px;">小珠光 · 自定义快捷键</h3>
                 <button id="xzg-sc-close" style="background:transparent;color:#999;border:none;font-size:20px;cursor:pointer;">&times;</button>
             </div>
-            <p style="font-size:12px;color:#999;margin:0 0 16px;">配置保存在服务器端（ComfyUI 用户目录），所有浏览器共享。首次安装不自动绑定快捷键；点击"设置"后按组合键即可绑定，请选择不与现有功能冲突的按键。</p>
+            <p style="font-size:12px;color:#999;margin:0 0 16px;">配置保存在服务器端（ComfyUI 用户目录），所有浏览器共享。选中视频遮罩手工跟踪节点时，默认按 G 进入全屏编辑，按 S 启动双向跟踪。点击“设置”可更改键位。</p>
             <div id="xzg-sc-list">${rowsHtml}</div>
             <p id="xzg-sc-hint" style="font-size:12px;color:#888;margin:12px 0 0;">点击某行右侧的"设置"或快捷键文本，然后按下组合键（如 Ctrl+F）进行绑定。</p>
             <div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px;">
@@ -487,7 +537,7 @@ async function openSettingsDialog() {
                     throw new Error("推荐快捷键配置为空或格式错误");
                 }
                 if (!overlay.isConnected) return;
-                const recommended = new Map(data.shortcuts.map(s => [s.action, s]));
+                const recommended = new Map(withDefaultShortcuts(data.shortcuts).map(s => [s.action, s]));
                 editing = editing.map(s => recommended.has(s.action) ? { ...recommended.get(s.action) } : s);
                 capturingIdx = -1;
                 render();
@@ -509,8 +559,8 @@ async function openSettingsDialog() {
             e.preventDefault();
             e.stopPropagation();
             const toSave = editing;
-            // 安全护栏：本次刷新后端失败 且 列表为空时，禁止保存，避免把真实配置误清空。
-            if (fresh === null && shortcuts.length === 0) {
+            // 读取失败时，内存中的默认键位不足以还原服务器配置。
+            if (fresh === null) {
                 alert("无法连接到服务器读取当前快捷键配置，为防止数据丢失已取消保存，请稍后重试。");
                 return;
             }

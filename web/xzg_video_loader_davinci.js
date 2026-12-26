@@ -208,7 +208,7 @@ async function _onImportClick(node, btn, labelSpan) {
         _toast("[达芬奇导入] 请先在达芬奇时间线上手工设置视频入点（I）和出点（O）。", true);
         return;
     }
-    await _davinciExport(node, btn, labelSpan, "达芬奇");
+    await _davinciExport(node, btn, labelSpan, "导入");
 }
 
 // 移除历史遗留的顶部「加载视频」widget 按钮（若有），避免与预览区按钮重复。
@@ -244,7 +244,7 @@ function _createPreviewDavinciButton(node) {
         "background:transparent;color:#3ef558;border:none;" +
         "cursor:pointer;pointer-events:auto;" +
         "transition:color 0.15s,opacity 0.2s;opacity:0;";
-    btn.innerHTML = `${_davinciCloverIcon()}<span>达芬奇</span>`;
+    btn.innerHTML = `${_davinciCloverIcon()}<span>导入</span>`;
     const labelSpan = btn.querySelector("span:last-child");
     pc.appendChild(btn);
 

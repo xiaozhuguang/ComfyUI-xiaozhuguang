@@ -40,6 +40,10 @@ test('tracking pins can be added outside the box, corrected, and deleted per fra
     h.handlers.pointerdown({...click(.7,.3),shiftKey:false});
     h.handlers.pointermove(h.event(.65,.35));
     h.handlers.pointerup(h.event(.65,.35));
+    assert.deepEqual(frames[6].points[0], [.7,.3,0]);
+    h.handlers.pointerdown(click(.7,.3));
+    h.handlers.pointermove(click(.65,.35));
+    h.handlers.pointerup(click(.65,.35));
     assert.deepEqual(Array.from(frames[6].points[0]), [.65,.35,2]);
     assert.equal(frames[6].manual, true);
     h.handlers.pointerdown(click(.65,.35,2));
@@ -144,7 +148,7 @@ test('moving a curve anchor preserves both Bézier and visible handle directions
     assert.equal(h.state.curveDrag.kind,'anchor');
     h.handlers.pointermove(h.event(.28,.35));
     h.handlers.pointerup(h.event(.28,.35));
-    assert.ok(Math.abs(curve[0].x-.28)<1e-9 && Math.abs(curve[0].y-.35)<1e-9);
+    assert.ok(Math.abs(curve[0].x-.264)<1e-9 && Math.abs(curve[0].y-.32)<1e-9);
     assert.ok(Math.abs(curve[0].in.x-curve[0].x+.03)<1e-9);
     assert.ok(Math.abs(curve[0].out.x-curve[0].x-.04)<1e-9);
     assert.equal(curve[0].in.y,curve[0].y);
@@ -227,21 +231,21 @@ test('curve bounds midpoints resize one axis and corners resize both axes', () =
     }
 });
 
-test('dragging between curve bounds controls moves the whole outline', () => {
-    for (const [x,y] of [[.188,.3],[.3,.188]]) {
-        const curve = [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
-            x,y,in:{x,y},out:{x,y},auto:false,
-        }));
-        const region = {curve,poly:curve.map(({x,y})=>[x,y])};
-        const h = harness({1:{0:[region]}});
-        h.handlers.pointerdown(h.event(x,y));
-        assert.equal(h.state.curveDrag.kind,'whole');
-        h.handlers.pointermove(h.event(x+.05,y-.04));
-        h.handlers.pointerup(h.event(x+.05,y-.04));
-        const moved = h.state.manualKeyframes[1][5][0].curve;
-        for (let i=0; i<curve.length; i++) {
-            assert.ok(Math.abs(moved[i].x-curve[i].x-.05)<1e-9);
-            assert.ok(Math.abs(moved[i].y-curve[i].y+.04)<1e-9);
+test('dragging the four curve bounds edges between controls leaves the curve in place', () => {
+    for (const frame of [0, 5]) {
+        for (const [x,y] of [[.188,.3],[.612,.3],[.3,.188],[.3,.612]]) {
+            const curve = [[.2,.2],[.6,.2],[.6,.6],[.2,.6]].map(([x,y]) => ({
+                x,y,in:{x,y},out:{x,y},auto:false,
+            }));
+            const region = {curve,poly:curve.map(({x,y})=>[x,y])};
+            const h = harness({1:{0:[region]}}, frame);
+            const before = JSON.stringify(h.state.manualKeyframes);
+            h.handlers.pointerdown(h.event(x,y));
+            assert.ok(!h.state.curveDrag);
+            h.handlers.pointermove(h.event(x+.05,y-.04));
+            h.handlers.pointerup(h.event(x+.05,y-.04));
+            assert.equal(JSON.stringify(h.state.manualKeyframes), before);
+            assert.equal(h.writes(), 0);
         }
     }
 });
@@ -458,8 +462,8 @@ test('global curve anchor drag changes corresponding anchors without adding a ke
     h.handlers.pointerdown(h.event(.2,.2));
     h.handlers.pointermove(h.event(.3,.3));
     h.handlers.pointerup(h.event(.3,.3));
-    assert.ok(Math.abs(track[0][0].poly[0][0]-.3) < 1e-9);
-    assert.ok(Math.abs(later.poly[0][0]-.3) < 1e-9);
+    assert.ok(Math.abs(track[0][0].poly[0][0]-.28) < 1e-9);
+    assert.ok(Math.abs(later.poly[0][0]-.28) < 1e-9);
     assert.equal(later.poly[1][0], .6);
     assert.deepEqual(Object.keys(track), ['0','10']);
     assert.equal(h.writes(), 1);

@@ -659,10 +659,31 @@ class XiaozhuguangATBCV2:
         margins = [math.ceil(min(subject[2] - subject[0], subject[3] - subject[1]) * margin_percent / 100)
                    if subject is not None and face_composition and margin_percent is not None else min_margin
                    for subject in subjects]
+        planned = boxes
         boxes = [self._fit_crop_to_output(box, width, height, aspect, subject, margin,
                                          allow_oversize=factor > 1.0)
                  for box, subject, margin in zip(boxes, subjects, margins)]
         valid_frames = [index for index, subject in enumerate(subjects) if subject is not None]
+        if face_composition and face_position_smoothing > 0 and len(valid_frames) > 1:
+            from scipy.ndimage import gaussian_filter1d
+
+            # Edge padding switches on at the margin threshold. Smooth only
+            # its displacement so a one-pixel crossing cannot reset the camera.
+            baseline = np.array([
+                self._fit_crop_to_output(planned[i], width, height, aspect, subjects[i],
+                                         allow_oversize=factor > 1.0)
+                for i in valid_frames])
+            fitted = np.array([boxes[i] for i in valid_frames])
+            delta = (fitted[:, :2] + fitted[:, 2:] - baseline[:, :2] - baseline[:, 2:]) / 2
+            if np.any(delta):
+                path = np.column_stack([np.interp(np.arange(n), valid_frames, axis) for axis in delta.T])
+                offsets = gaussian_filter1d(path, face_position_smoothing, axis=0, mode="nearest")
+                for j, i in enumerate(valid_frames):
+                    size = fitted[j, 2:] - fitted[j, :2]
+                    start = fitted[j, :2] + offsets[i] - delta[j]
+                    subject = subjects[i]
+                    start = np.clip(start, subject[2:] - size, subject[:2])
+                    boxes[i] = (*start, *(start + size))
         missing_frames = [index for index, subject in enumerate(subjects) if subject is None]
         if valid_frames and missing_frames:
             # Interpolate the final crop geometry so boundary shifts and
@@ -1031,7 +1052,7 @@ class XiaozhuguangATBC(XiaozhuguangATBCV2):
         return self.crop_and_resize(
             image, mask=mask, kilopixels=kilopixels, Box_grow_factor=1.1,
             divisible_by=32, ratio="auto", enable_crop=True, fill_color="#000000",
-            sum_mask=False, margin_percent=60.0, position_smoothing_frames=10,
+            sum_mask=False, margin_percent=40.0, position_smoothing_frames=10,
             scale_smoothing_frames=10, contour_smoothing_radius=3,
         )
 

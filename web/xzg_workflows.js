@@ -3146,8 +3146,18 @@ class XZGWorkflowsManager {
             .xzg-owned-workflow-tabs .xzg-wf-favorite-mark,
             .xzg-owned-workflow-tabs .xzg-wf-readonly-mark { flex:0 0 auto; color:#FFD700 !important; font-size:12px !important; line-height:1 !important; margin:0; vertical-align:middle; }
             .xzg-owned-workflow-tab-label { overflow:hidden; text-overflow:ellipsis; }
-            .xzg-owned-workflow-tab-close { display:none; flex:0 0 auto; border:0; padding:0 2px; color:inherit; background:transparent; cursor:pointer; font-size:24px; line-height:1; }
-            .xzg-owned-workflow-tab:hover .xzg-owned-workflow-tab-close, .xzg-owned-workflow-tab.active .xzg-owned-workflow-tab-close { display:block; }
+            .xzg-owned-workflow-tab-close { display:none; place-items:center; flex:0 0 24px; width:24px; height:24px; border:0; border-radius:5px; padding:0; color:inherit; background:transparent; cursor:pointer; font-size:20px; line-height:1; }
+            .xzg-owned-workflow-tab:is(:hover, .active, :focus-within) .xzg-owned-workflow-tab-close { display:grid; }
+            .xzg-owned-workflow-tab-close:hover { background:color-mix(in srgb,currentColor 12%,transparent); }
+            .xzg-owned-workflow-tab-close:active { background:color-mix(in srgb,currentColor 20%,transparent); }
+            :is(.xzg-owned-workflow-tab-close, :is([data-testid="workflow-tab"], .workflow-tab) :is([data-testid="close-workflow-button"], .close-button, button[aria-label="Close"])):focus {
+                outline:none;
+                box-shadow:none;
+            }
+            :is(.xzg-owned-workflow-tab-close, :is([data-testid="workflow-tab"], .workflow-tab) :is([data-testid="close-workflow-button"], .close-button, button[aria-label="Close"])):focus-visible {
+                outline:1px solid color-mix(in srgb,currentColor 65%,transparent);
+                outline-offset:-2px;
+            }
             .xzg-owned-workflow-tab-add { display:flex; align-items:center; justify-content:center; width:34px; height:30px; flex:0 0 34px; border:0; border-radius:5px; color:#ddd; background:transparent; cursor:pointer; font-size:21px; }
             .xzg-owned-workflow-tab-add:hover { background:rgba(255,255,255,.1); }
             .xzg-owned-workflow-menu { position:fixed; z-index:10000; min-width:220px; padding:6px 8px; border:1px solid #393939; border-radius:8px; background:#171717; color:#eee; box-shadow:0 8px 28px #0009; font:14px/1.2 sans-serif; }

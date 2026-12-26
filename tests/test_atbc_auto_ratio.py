@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -7,13 +8,42 @@ import numpy as np
 import torch
 
 
+nodes_dir = Path(__file__).resolve().parents[1] / "nodes"
 spec = importlib.util.spec_from_file_location(
-    "xzg_atbc", Path(__file__).resolve().parents[1] / "nodes" / "xzg_atbc.py")
+    "xzg_atbc", nodes_dir / "xzg_atbc.py", submodule_search_locations=[str(nodes_dir)])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
 class AutoRatioTest(unittest.TestCase):
+    def test_fixed_node_smooths_one_frame_margin_crossing(self):
+        node = module.NODE_CLASS_MAPPINGS["XiaozhuguangATBC"]()
+        mask = torch.zeros(15, 160, 160)
+        for i in range(len(mask)):
+            y = 19 if i == 7 else 22
+            mask[i, y:y+50, 55:105] = 1
+        # Allow the fixed preset to import its real contour cleanup step.
+        with patch.dict(sys.modules, {spec.name: module}):
+            _, info, _ = getattr(node, node.FUNCTION)(
+                torch.zeros(*mask.shape, 3), mask=mask, kilopixels=100)
+        boxes = np.array([item["subpixel_box"] for item in info["crop_infos"]])
+        self.assertLess(np.abs(np.diff(boxes[:, 1])).max(), 1)
+        self.assertTrue(np.all(boxes[:, 1] <= 19))
+        self.assertTrue(np.all(boxes[:, 3] >= 72))
+
+    def test_one_frame_margin_crossing_does_not_snap_camera(self):
+        mask = torch.zeros(9, 160, 160)
+        for i in range(9):
+            y = 19 if i == 4 else 22
+            mask[i, y:y+50, 55:105] = 1
+        _, info, _ = module.XiaozhuguangATBCV2().crop_and_resize(
+            torch.zeros(9, 160, 160, 3), mask=mask, ratio="1:1", kilopixels=100,
+            margin_percent=40, position_smoothing_frames=10, scale_smoothing_frames=10)
+        boxes = np.array([item["subpixel_box"] for item in info["crop_infos"]])
+        self.assertLess(np.abs(np.diff(boxes[:, 1])).max(), 1)
+        self.assertTrue(np.all(boxes[:, 1] <= 19))
+        self.assertTrue(np.all(boxes[:, 3] >= 72))
+
     def test_sum_mask_locks_aligned_source_window_and_preserves_motion(self):
         node = module.XiaozhuguangATBC()
         image = torch.zeros(3, 96, 160, 3)

@@ -229,6 +229,8 @@ class XiaozhuguangWaveformViewer {
         this.endTime = 0;
         this.isDragging = false;
         this.dragType = null;
+        // 任意位置按下后的播放头拖动：超过拖动阈值才开始移动，避免单击时播放头跳动
+        this._playheadDragPending = false;
         this.dragStartX = 0;
         this.dragStartTime = 0;
         this.dragEndTime = 0;
@@ -1197,10 +1199,13 @@ class XiaozhuguangWaveformViewer {
             }
         }
 
-        // 松开鼠标时：即使鼠标在波形区域外，只要正在拖动，也返回true阻止默认行为
-        // 实际清理工作由 window 上的 _handleMouseUp 统一处理
+        // 松开鼠标时：即使鼠标在波形区域外，只要正在拖动，也返回true阻止默认行为。
+        // 新版 LiteGraph 在 canvas 上捕获 pointerup 后 stopPropagation，window 上的
+        // pointerup/mouseup 监听收不到事件；必须在这里直接收尾，否则「点中播放头/把手但
+        // 没有拖动」时兜底播放不会触发（表现为点击波形不播放），isDragging 也会残留。
         if (event.type === 'pointerup' || event.type === 'mouseup' || event.type === 'pointercancel') {
             if (this.isDragging) {
+                this._handleMouseUp(event);
                 return true;
             }
         }
@@ -1326,7 +1331,8 @@ class XiaozhuguangWaveformViewer {
                 this.dragType = 'playhead';
                 hitHandle = true;
             } else {
-                // 其余区域（虚线上方/下方统一）：双击上传，单击立即播放/暂停
+                // 其余区域（虚线上方/下方统一）：双击上传；单击在松开时切换播放/暂停；
+                // 按住拖动到任意位置则播放头跟随鼠标（超过拖动阈值才开始移动，单击不跳动）
                 if (isDoubleClick) {
                     if (this._clickTimer) {
                         clearTimeout(this._clickTimer);
@@ -1335,9 +1341,8 @@ class XiaozhuguangWaveformViewer {
                     this.onUpload();
                     return true;
                 }
-                // 立即切换播放/暂停（按下即响应）
-                this.togglePlay();
-                return true;
+                this.dragType = 'playhead';
+                this._playheadDragPending = true;
             }
 
             // 双击处理（音量 / start / end / 上半区 playhead 双击）
@@ -1370,22 +1375,24 @@ class XiaozhuguangWaveformViewer {
             this._dragStartedInLowerHalf = lowerHalf && !hitVolumeInLowerHalf ? true : (hitVolumeInLowerHalf ? 'volume' : false);
             this._hitPlayheadHandle = hitHandle;
             if (this.dragType === 'playhead') {
-                // 上半区按下瞬间立即将播放头跳到点击位置
                 this.dragPlayheadX = localX;
-                let t = this._getTimeFromX(localX);
-                t = Math.max(this.startTime, Math.min(this.endTime, t));
-                t = Math.round(t * 100) / 100;
-                this.playbackTime = t;
-                try {
-                    this._audio.currentTime = t;
-                } catch (e) {
-                    // 音频未加载完成时设置可能失败，忽略
+                if (!this._playheadDragPending) {
+                    // 命中播放头把手：按下瞬间立即将播放头跳到点击位置
+                    let t = this._getTimeFromX(localX);
+                    t = Math.max(this.startTime, Math.min(this.endTime, t));
+                    t = Math.round(t * 100) / 100;
+                    this.playbackTime = t;
+                    try {
+                        this._audio.currentTime = t;
+                    } catch (e) {
+                        // 音频未加载完成时设置可能失败，忽略
+                    }
+                    this._updateTimeDisplay();
+                    this.onRequestRedraw();
                 }
-                this._updateTimeDisplay();
-                this.onRequestRedraw();
             }
 
-            // 下半区拖动始终不改变播放状态（仅调整播放头位置）
+            // 拖动不改变播放状态（仅调整播放头位置）
             return true;
         }
 
@@ -1447,8 +1454,13 @@ class XiaozhuguangWaveformViewer {
             return;
         }
 
-        // 上半区播放头拖动：播放头立即跟随鼠标
+        // 播放头拖动：播放头跟随鼠标
         if (this.dragType === 'playhead') {
+            // 任意位置按下：需超过拖动阈值才开始跟随（单击仍是播放/暂停，不移动播放头）
+            if (this._playheadDragPending) {
+                if (!this._dragMoved) return;
+                this._playheadDragPending = false;
+            }
             // 将屏幕坐标转换为widget本地坐标，需要考虑画布缩放
             // 由于无法直接获取鼠标在widget中的本地X坐标，使用增量方式计算
             // dragPlayheadX是按下时的本地X，加上鼠标位移（除以缩放比）得到当前本地X
@@ -1496,6 +1508,7 @@ class XiaozhuguangWaveformViewer {
         this.dragType = null;
         this._dragMoved = false;
         this._dragDirection = null;
+        this._playheadDragPending = false;
         this._hitPlayheadHandle = false;
         this._dragStartedInLowerHalf = false;
         if (this._clickTimer) {
@@ -2656,7 +2669,8 @@ function _xzgPatchCanvasPrompt() {
     app.canvas._xzgPromptPatched = true;
 }
 
-// Hook contextmenu + processMouseDown：右键点击波形区域时拦截，阻止弹出原生节点菜单
+// Hook contextmenu + processMouseDown：右键点击音频加载器节点任意区域时拦截，
+// 只弹出「保存音频」菜单，阻止原生节点菜单
 function _xzgPatchProcessMouseDown(retryCount = 0) {
     const canvasEl = app.canvas?.canvas;
     if (!canvasEl) {
@@ -2666,15 +2680,107 @@ function _xzgPatchProcessMouseDown(retryCount = 0) {
         return;
     }
 
-    // 防止重复安装
+    // 防止重复安装（window 级监听只装一次）
     if (window._xzgAudioCtxMenuPatched) return;
     window._xzgAudioCtxMenuPatched = true;
 
+    // 2+3. 原型补丁（processMouseDown / processContextMenu）：
+    // ComfyUI 可能重建画布、更换 LGraphCanvas 类，setup 时安装的补丁会随旧原型失效；
+    // 用原型上的 flag 做幂等，允许反复调用确保当前画布类始终被补丁覆盖。
+    const ensureCanvasPatches = () => {
+        let LGraphCanvas = null;
+        try {
+            if (typeof LGraphCanvas !== 'undefined' && LGraphCanvas?.prototype) {
+                LGraphCanvas = LGraphCanvas;
+            }
+        } catch (_) {}
+        if (!LGraphCanvas) LGraphCanvas = window.LGraphCanvas || null;
+        if (!LGraphCanvas && window.LiteGraph?.LGraphCanvas) LGraphCanvas = window.LiteGraph.LGraphCanvas;
+        if (!LGraphCanvas && app.canvas?.constructor) LGraphCanvas = app.canvas.constructor;
+        if (!LGraphCanvas?.prototype?.processMouseDown) return false;
+
+        let patched = true;
+        if (!LGraphCanvas.prototype._xzgAudioPatched) {
+            LGraphCanvas.prototype._xzgAudioPatched = true;
+            console.log("[小珠光] 音频加载器：processMouseDown hook 已安装");
+            const origProcessMouseDown = LGraphCanvas.prototype.processMouseDown;
+            LGraphCanvas.prototype.processMouseDown = function (e) {
+                if (e.button === 2) {
+                    const cx = e.canvasX ?? e.x ?? 0;
+                    const cy = e.canvasY ?? e.y ?? 0;
+                    let nd = null;
+                    if (this.getNodeAtPosition) nd = this.getNodeAtPosition(cx, cy);
+                    else if (this.getNodeAtPos) nd = this.getNodeAtPos(cx, cy);
+                    else if (this.graph?.getNodeOnPos) nd = this.graph.getNodeOnPos(cx, cy);
+
+                    if (nd?._xzgWaveformViewer) {
+                        // 音频加载器节点整个区域右键都只弹「保存音频」
+                        const viewer = nd._xzgWaveformViewer;
+                        e.preventDefault?.();
+                        e.stopPropagation?.();
+                        // 直接弹出保存菜单
+                        if (viewer._audioUrl) {
+                            viewer._showContextMenu(e.clientX, e.clientY);
+                        }
+                        return true;
+                    }
+                }
+                return origProcessMouseDown.apply(this, arguments);
+            };
+        }
+        if (LGraphCanvas.prototype.processContextMenu && !LGraphCanvas.prototype._xzgAudioCtxPatched) {
+            LGraphCanvas.prototype._xzgAudioCtxPatched = true;
+            console.log("[小珠光] 音频加载器：processContextMenu hook 已安装");
+            const origProcessContextMenu = LGraphCanvas.prototype.processContextMenu;
+            LGraphCanvas.prototype.processContextMenu = function (node, e) {
+                // 音频加载器节点整个区域（标题/音频下拉/上传按钮/波形）右键都只显示保存菜单
+                if (node?._xzgWaveformViewer) {
+                    const viewer = node._xzgWaveformViewer;
+                    if (viewer._audioUrl) {
+                        viewer._showContextMenu(e?.clientX ?? 0, e?.clientY ?? 0);
+                    }
+                    return; // 阻止原生菜单
+                }
+                return origProcessContextMenu.apply(this, arguments);
+            };
+        }
+        if (!LGraphCanvas.prototype._xzgAudioCtxPatched) patched = false;
+        return patched;
+    };
+    ensureCanvasPatches();
+
+    // 画布类可能延迟创建/重建：前 60 秒内定期补装，之后依赖 contextmenu 事件兜底补装
+    let ensureTries = 0;
+    const ensureTimer = setInterval(() => {
+        if (ensureCanvasPatches() || ++ensureTries > 30) clearInterval(ensureTimer);
+    }, 2000);
+
+    // 通用节点菜单兜底清除：极少数环境下原型补丁对当次右键未生效
+    // （画布类更换/补丁时序），通用 litecontextmenu 仍会被创建 —— 本右键后
+    // 600ms 内出现的通用菜单一律移除；自定义「保存音频」是无 class 的 div，不受影响
+    const _killNativeMenus = () => {
+        const t0 = Date.now();
+        const kill = () => {
+            const menus = document.querySelectorAll(".litecontextmenu, litecontextmenu, .litegraph-contextmenu");
+            if (menus.length) {
+                menus.forEach((m) => m.remove());
+                return;
+            }
+            if (Date.now() - t0 < 600) setTimeout(kill, 60);
+        };
+        setTimeout(kill, 60);
+    };
+
     // 1. window 捕获阶段拦截 contextmenu：优先级最高，确保在任何其他监听器之前执行
     window.addEventListener('contextmenu', (e) => {
+        // 每次事件重新获取画布元素：ComfyUI 可能重建画布，安装时捕获的旧元素会失配
+        const canvasEl = app.canvas?.canvas;
         // 只处理 canvas 上的右键
         const target = e.target;
-        if (target !== canvasEl && !canvasEl.contains?.(target)) return;
+        if (!canvasEl || (target !== canvasEl && !canvasEl.contains?.(target))) return;
+
+        // 每次右键都确保原型补丁对当前画布类生效（覆盖画布重建场景）
+        ensureCanvasPatches();
 
         const canvas = app.canvas;
         const rect = canvasEl.getBoundingClientRect();
@@ -2703,93 +2809,19 @@ function _xzgPatchProcessMouseDown(retryCount = 0) {
         }
 
         if (nd?._xzgWaveformViewer) {
+            // 音频加载器节点整个区域（标题/音频下拉/上传按钮/波形）右键都只弹「保存音频」，
+            // 不出现通用节点菜单
             const viewer = nd._xzgWaveformViewer;
-            const wy = viewer._drawY;
-            const wh = viewer._drawH;
-            const nodeLocalY = y - nd.pos[1];
-            if (wy > 0 && wh > 0 && nodeLocalY >= wy && nodeLocalY <= wy + wh) {
-                e.preventDefault();
-                e.stopPropagation();
-                e.stopImmediatePropagation();
-                if (viewer._audioUrl) {
-                    viewer._showContextMenu(e.clientX, e.clientY);
-                }
-                return false;
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            if (viewer._audioUrl) {
+                viewer._showContextMenu(e.clientX, e.clientY);
             }
+            _killNativeMenus();
+            return false;
         }
     }, true);
-
-    // 2. hook processMouseDown：右键波形区域时直接弹出保存菜单，阻止原生菜单
-    let LGraphCanvas = null;
-    try {
-        if (typeof LGraphCanvas !== 'undefined' && LGraphCanvas?.prototype) {
-            LGraphCanvas = LGraphCanvas;
-        }
-    } catch (_) {}
-    if (!LGraphCanvas) LGraphCanvas = window.LGraphCanvas || null;
-    if (!LGraphCanvas && window.LiteGraph?.LGraphCanvas) LGraphCanvas = window.LiteGraph.LGraphCanvas;
-    if (!LGraphCanvas && app.canvas?.constructor) LGraphCanvas = app.canvas.constructor;
-
-    if (LGraphCanvas?.prototype?.processMouseDown && !LGraphCanvas.prototype._xzgAudioPatched) {
-        LGraphCanvas.prototype._xzgAudioPatched = true;
-        console.log("[小珠光] 音频加载器：processMouseDown hook 已安装");
-        const origProcessMouseDown = LGraphCanvas.prototype.processMouseDown;
-        LGraphCanvas.prototype.processMouseDown = function (e) {
-            if (e.button === 2) {
-                const cx = e.canvasX ?? e.x ?? 0;
-                const cy = e.canvasY ?? e.y ?? 0;
-                let nd = null;
-                if (this.getNodeAtPosition) nd = this.getNodeAtPosition(cx, cy);
-                else if (this.getNodeAtPos) nd = this.getNodeAtPos(cx, cy);
-                else if (this.graph?.getNodeOnPos) nd = this.graph.getNodeOnPos(cx, cy);
-
-                if (nd?._xzgWaveformViewer) {
-                    const viewer = nd._xzgWaveformViewer;
-                    const wy = viewer._drawY;
-                    const wh = viewer._drawH;
-                    const localY = cy - nd.pos[1];
-                    if (wy > 0 && wh > 0 && localY >= wy && localY <= wy + wh) {
-                        e.preventDefault?.();
-                        e.stopPropagation?.();
-                        // 直接弹出保存菜单
-                        if (viewer._audioUrl) {
-                            viewer._showContextMenu(e.clientX, e.clientY);
-                        }
-                        return true;
-                    }
-                }
-            }
-            return origProcessMouseDown.apply(this, arguments);
-        };
-    } else {
-        console.warn("[小珠光] 音频加载器：无法找到 LGraphCanvas.prototype.processMouseDown，hook 失败");
-    }
-
-    // 3. hook processContextMenu：新版 LiteGraph 通过此方法显示右键菜单
-    if (LGraphCanvas?.prototype?.processContextMenu && !LGraphCanvas.prototype._xzgAudioCtxPatched) {
-        LGraphCanvas.prototype._xzgAudioCtxPatched = true;
-        console.log("[小珠光] 音频加载器：processContextMenu hook 已安装");
-        const origProcessContextMenu = LGraphCanvas.prototype.processContextMenu;
-        LGraphCanvas.prototype.processContextMenu = function (node, e) {
-            // 如果点击的是音频加载器节点的波形区域，拦截并显示自定义菜单
-            if (node?._xzgWaveformViewer) {
-                const viewer = node._xzgWaveformViewer;
-                const wy = viewer._drawY;
-                const wh = viewer._drawH;
-                const cx = e?.canvasX ?? e?.x ?? 0;
-                const cy = e?.canvasY ?? e?.y ?? 0;
-                const localY = cy - node.pos[1];
-                if (wy > 0 && wh > 0 && localY >= wy && localY <= wy + wh) {
-                    if (viewer._audioUrl) {
-                        viewer._showContextMenu(e?.clientX ?? 0, e?.clientY ?? 0);
-                        return; // 阻止原生菜单
-                    }
-                    // 非音频加载器节点（如音频保存节点）：不拦截，交给其他 hook 处理
-                }
-            }
-            return origProcessContextMenu.apply(this, arguments);
-        };
-    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2901,13 +2933,16 @@ function _createFastcutDomButton(node, viewer) {
         "background:transparent;border:none;" +
         "color:#FFD700;cursor:pointer;pointer-events:none;" +
         "transition:color 0.15s;opacity:0;" +
-        "text-shadow:0 1px 2px rgba(0,0,0,.8);";
+        "text-shadow:0 1px 2px rgba(0,0,0,.8);outline:none;";
     btn.innerHTML = _CLAPPER_SVG + '<span>快剪</span>';
     btn.classList.add("xzg-fc-load-btn");
-    // 快剪按钮右键不显示浏览器默认菜单，也不冒泡到画布节点菜单。
+    // 鼠标点击不聚焦：避免点击后按空格出现白色焦点框/重复触发点击
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
+    // 快剪按钮右键不显示浏览器默认菜单，也不冒泡到画布节点菜单；有音频时只弹「保存音频」
     btn.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        if (viewer._audioUrl) viewer._showContextMenu(e.clientX, e.clientY);
     });
     document.body.appendChild(btn);
     // 悬停变色（与「从达芬奇导入」一致：金色 → 白色）
@@ -2983,7 +3018,10 @@ function _createAudioLoaderAction(node, key, text, color, onClick, iconHtml = '<
     const btn = document.createElement("button");
     btn.style.cssText = "position:absolute;display:inline-flex;align-items:center;gap:4px;" +
         "padding:2px 8px;font-size:12px;line-height:1;background:transparent;border:none;" +
-        `color:${color};cursor:pointer;pointer-events:none;opacity:0;text-shadow:0 1px 2px rgba(0,0,0,.8);`;
+        `color:${color};cursor:pointer;pointer-events:none;opacity:0;text-shadow:0 1px 2px rgba(0,0,0,.8);` +
+        "outline:none;";
+    // 鼠标点击不聚焦：避免点击后按空格出现白色焦点框/重复触发点击
+    btn.addEventListener("mousedown", (e) => e.preventDefault());
     btn.innerHTML = `${iconHtml}<span>${text}</span>`;
     const labelSpan = btn.lastElementChild;
     document.body.appendChild(btn);
@@ -3170,6 +3208,12 @@ function _installAudioLoaderLayout(node) {
     overlay.style.cssText = "position:fixed;overflow:hidden;pointer-events:none;z-index:10;";
     const buttons = [settings, ...actions.map(({ key }) => node[key])];
     overlay.append(...buttons);
+    // 悬浮按钮上右键同样只显示「保存音频」，不弹浏览器默认菜单
+    overlay.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (viewer._audioUrl) viewer._showContextMenu(e.clientX, e.clientY);
+    });
 
     const graphCanvas = app.canvas;
     const canvas = graphCanvas?.canvas;

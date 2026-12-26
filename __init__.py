@@ -273,6 +273,7 @@ from .nodes.xzg_lazy_switch import XiaozhuguangLazySwitch, XiaozhuguangLazySwitc
 from .nodes.xzg_text_box import XiaozhuguangTextBox, XiaozhuguangTextBoxGod
 from .nodes.xzg_batch_prompt_list import XiaozhuguangBatchPromptList
 from .nodes.xzg_h3_prompt import XiaozhuguangNinimaxH3Prompt, XiaozhuguangNinimaxH3PromptNoSkill
+from .nodes.xzg_h3_prompt import XiaozhuguangNinimaxH3PromptMultiVideo
 from .nodes.xzg_qwen_loader import XiaozhuguangQwenModelLoader
 from .nodes.xzg_qwen_image21_encode import XiaozhuguangTextEncodeQwenImage21
 from .nodes.xzg_minimax_h3_reference import XiaozhuguangMiniMaxH3ReferenceToVideo
@@ -1484,6 +1485,7 @@ NODE_CLASS_MAPPINGS = {
     "XiaozhuguangTextBoxGod": XiaozhuguangTextBoxGod,
     "XiaozhuguangBatchPromptList": XiaozhuguangBatchPromptList,
     "XiaozhuguangNinimaxH3Prompt": XiaozhuguangNinimaxH3Prompt,
+    "XiaozhuguangNinimaxH3PromptMultiVideo": XiaozhuguangNinimaxH3PromptMultiVideo,
     "XiaozhuguangNinimaxH3PromptNoSkill": XiaozhuguangNinimaxH3PromptNoSkill,
     "XiaozhuguangQwenModelLoader": XiaozhuguangQwenModelLoader,
     "XiaozhuguangTextEncodeQwenImage21": XiaozhuguangTextEncodeQwenImage21,
@@ -1571,6 +1573,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "XiaozhuguangTextBoxGod": "小珠光文本框-化神级",
     "XiaozhuguangBatchPromptList": "小珠光批次提示词列表",
     "XiaozhuguangNinimaxH3Prompt": "小珠光提示词-化神级",
+    "XiaozhuguangNinimaxH3PromptMultiVideo": "小珠光提示词优化-化神级-多视频",
     "XiaozhuguangNinimaxH3PromptNoSkill": "小珠光提示词",
     "XiaozhuguangQwenModelLoader": "小珠光 Qwen Model Loader",
     "XiaozhuguangATBC": "ATBC · 高级",
@@ -1615,13 +1618,6 @@ from ._xzg_pose import NODE_CLASS_MAPPINGS as _XZG_POSE_NODE_CLASS_MAPPINGS
 from ._xzg_pose import NODE_DISPLAY_NAME_MAPPINGS as _XZG_POSE_NODE_DISPLAY_NAME_MAPPINGS
 NODE_CLASS_MAPPINGS.update(_XZG_POSE_NODE_CLASS_MAPPINGS)
 NODE_DISPLAY_NAME_MAPPINGS.update(_XZG_POSE_NODE_DISPLAY_NAME_MAPPINGS)
-
-# ============ 图片姿势工作室（从 VNCCS Pose Studio 完整并入） ============
-# Import the vendored package entry point so it registers its pose library,
-# capture sync/cache, and SAM3D endpoints alongside the node definition.
-from ._xzg_pose.vnccs_pose_studio import NODE_CLASS_MAPPINGS as _VNCCS_POSE_NODE_CLASS_MAPPINGS
-NODE_CLASS_MAPPINGS.update(_VNCCS_POSE_NODE_CLASS_MAPPINGS)
-NODE_DISPLAY_NAME_MAPPINGS["VNCCS_PoseStudio"] = "小珠光VNCCS姿势编辑器"
 
 WEB_DIRECTORY = "./web"
 # 内部辅助工具子包：仅合并其节点注册（导入即注册自身接口路由）

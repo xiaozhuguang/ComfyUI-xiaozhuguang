@@ -259,7 +259,9 @@ function targetIcon(color, size) {
 let slots = new Array(SLOT_COUNT).fill(null);
 let menuBtn = null;
 let slotPanel = null;
+let deleteMenu = null;
 let slotEls = [];
+let draggedSlot = null;
 let toastEl = null;
 let lastGraphRef = null;
 let lastNodeSig = null;
@@ -339,12 +341,13 @@ function updateSlotVisual(idx) {
     const el = slotEls[idx];
     if (!el) return;
     const hasData = !!slots[idx];
+    el.draggable = hasData;
     const color = SLOT_COLORS[idx];  // 颜色固定
     const text = hasData ? String(idx + 1) : "空";
     el.innerHTML = circleIcon(color, text, 32);
     el.title = hasData
-        ? `槽位${idx + 1}: 左键恢复 · 右键记录\n缩放: ${slots[idx].scale.toFixed(2)}  X: ${Math.round(slots[idx].x)}  Y: ${Math.round(slots[idx].y)}`
-        : `槽位${idx + 1}: 右键记录视角`;
+        ? `槽位${idx + 1}: 左键恢复 · 右键删除 · 拖动交换\n缩放: ${slots[idx].scale.toFixed(2)}  X: ${Math.round(slots[idx].x)}  Y: ${Math.round(slots[idx].y)}`
+        : `槽位${idx + 1}: 按数字键 ${idx + 1} 记录视角，或拖入已有记录`;
 }
 
 function updateMainIcon() {
@@ -371,25 +374,80 @@ function flashMainIcon(idx) {
     }, 1200);
 }
 
-function positionSlotPanel() {
-    if (!slotPanel || !menuBtn) return;
+function positionSlotPanel(panel = deleteMenu || slotPanel) {
+    if (!panel || !menuBtn) return;
     const pr = menuBtn.getBoundingClientRect();
-    const sw = slotPanel.offsetWidth || 180;
-    let left = pr.left;
-    if (left + sw > window.innerWidth - 4) left = pr.right - sw;
-    if (left < 4) left = 4;
-    const top = pr.bottom + 8;
-    slotPanel.style.left = left + "px";
-    slotPanel.style.top = top + "px";
+    const width = panel.offsetWidth;
+    const anchorLeft = pr.left + pr.width / 2 > window.innerWidth / 2
+        ? pr.right - width
+        : pr.left;
+    const left = Math.max(4, Math.min(anchorLeft, window.innerWidth - width - 4));
+    const top = pr.bottom + 8 + panel.offsetHeight > window.innerHeight
+        ? Math.max(4, pr.top - panel.offsetHeight - 8)
+        : pr.bottom + 8;
+    panel.style.left = left + "px";
+    panel.style.top = top + "px";
 }
 
 function setExpanded(on) {
+    draggedSlot = null;
+    slotEls.forEach(el => el.classList.remove("xzg-vp-drop-target"));
+    deleteMenu?.remove();
+    deleteMenu = null;
     expanded = on;
     if (slotPanel) {
         slotPanel.style.display = on ? "flex" : "none";
         if (on) positionSlotPanel();
     }
     if (menuBtn) menuBtn.classList.toggle("xzg-vp-active", on);
+}
+
+function recordSlot(idx) {
+    const state = getViewState();
+    if (!state || !getGraph()) return;
+    slots = loadSlots();
+    slots[idx] = state;
+    saveSlots(slots);
+    reloadSlotsForCurrentWorkflow();
+    flashMainIcon(idx);
+    showToast(`已记录视角 ${idx + 1}`);
+}
+
+function deleteSlot(idx, state, graph) {
+    if (!state || !graph || graph !== getGraph()) return;
+    const current = loadSlots();
+    const target = current[idx];
+    if (!target || target.scale !== state.scale || target.x !== state.x || target.y !== state.y) return;
+
+    current[idx] = null;
+    saveSlots(current);
+    reloadSlotsForCurrentWorkflow();
+    showToast(`已删除编号 ${idx + 1}`);
+}
+
+function showDeleteMenu() {
+    const wasOpen = !!deleteMenu;
+    setExpanded(false);
+    const graph = getGraph();
+    if (wasOpen || !graph) return;
+
+    const savedSlots = loadSlots();
+    deleteMenu = document.createElement("div");
+    deleteMenu.className = "xzg-vp-delete-menu";
+    savedSlots.forEach((state, idx) => {
+        if (!state) return;
+        const item = document.createElement("button");
+        item.type = "button";
+        item.textContent = `删除编号 ${idx + 1}`;
+        item.addEventListener("click", () => {
+            deleteSlot(idx, state, graph);
+            setExpanded(false);
+        });
+        deleteMenu.appendChild(item);
+    });
+    if (!deleteMenu.childElementCount) deleteMenu.textContent = "暂无已记录的视角";
+    document.body.appendChild(deleteMenu);
+    positionSlotPanel();
 }
 
 // ─── 菜单栏集成 ───
@@ -412,6 +470,7 @@ function buildMenuButton() {
     const btn = document.createElement("div");
     btn.id = PANEL_ID;
     btn.className = "xzg-vp-menu-btn";
+    btn.title = "视角锁定 · 左键设置编号 · 右键删除编号";
     btn.style.cssText = `
         display:flex;align-items:center;justify-content:center;gap:4px;
         height:32px;padding:0 8px;cursor:pointer;
@@ -431,11 +490,12 @@ function buildMenuButton() {
     });
     btn.addEventListener("click", (e) => {
         e.preventDefault(); e.stopPropagation();
-        setExpanded(!expanded);
+        setExpanded(true);
     });
     btn.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        showDeleteMenu();
     });
     return btn;
 }
@@ -444,6 +504,7 @@ function buildFloatingPanel() {
     const pos = loadPos();
     const panel = document.createElement("div");
     panel.id = PANEL_ID;
+    panel.title = "视角锁定 · 左键设置编号 · 右键删除编号";
     panel.style.cssText = `
         position:fixed;left:${pos.left}px;top:${pos.top}px;z-index:10000;
         width:30px;height:30px;
@@ -470,7 +531,7 @@ function buildFloatingPanel() {
         if (!dragMoved && Math.hypot(dx, dy) > 3) dragMoved = true;
         panel.style.left = Math.max(0, Math.min(window.innerWidth - panel.offsetWidth, dragStart.left + dx)) + "px";
         panel.style.top = Math.max(0, Math.min(window.innerHeight - panel.offsetHeight, dragStart.top + dy)) + "px";
-        if (expanded) positionSlotPanel();
+        if (expanded || deleteMenu) positionSlotPanel();
     });
     document.addEventListener("mouseup", () => {
         if (dragging) { dragging = false; if (dragMoved) savePos({ left: panel.offsetLeft, top: panel.offsetTop }); }
@@ -478,11 +539,12 @@ function buildFloatingPanel() {
     panel.addEventListener("click", (e) => {
         if (dragMoved) return;
         e.preventDefault(); e.stopPropagation();
-        setExpanded(!expanded);
+        setExpanded(true);
     });
     panel.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         e.stopPropagation();
+        showDeleteMenu();
     });
     return panel;
 }
@@ -491,12 +553,34 @@ function buildSlotPanel() {
     slotPanel = document.createElement("div");
     slotPanel.style.cssText = `
         position:fixed;z-index:10000;
-        display:none;align-items:center;gap:6px;padding:6px;
+        display:none;flex-direction:column;gap:6px;padding:6px;
+        width:max-content;max-width:calc(100vw - 8px);box-sizing:border-box;
         background:rgba(20,20,20,0.85);
         border:1px solid rgba(120,120,120,0.25);
         border-radius:10px;backdrop-filter:blur(8px);
         user-select:none;box-shadow:0 4px 20px rgba(0,0,0,0.4);
     `;
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;";
+    const prompt = document.createElement("div");
+    prompt.style.cssText = "padding:3px 4px;color:var(--input-text,#ddd);font-size:12px;";
+    prompt.textContent = `按数字键 1–${SLOT_COUNT} 保存当前视角，已有编号会被覆盖。`;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "xzg-vp-close";
+    closeBtn.textContent = "×";
+    closeBtn.title = "关闭";
+    closeBtn.setAttribute("aria-label", "关闭视角设置");
+    closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setExpanded(false);
+    });
+    header.appendChild(prompt);
+    header.appendChild(closeBtn);
+    slotPanel.appendChild(header);
+    const controls = document.createElement("div");
+    controls.style.cssText = "display:flex;align-items:center;flex-wrap:wrap;gap:6px;";
+    slotPanel.appendChild(controls);
     for (let i = 0; i < SLOT_COUNT; i++) {
         const slot = document.createElement("div");
         slot.className = "xzg-vp-slot";
@@ -510,29 +594,63 @@ function buildSlotPanel() {
         slot.addEventListener("mouseenter", () => { slot.style.background = "rgba(60,60,60,0.8)"; });
         slot.addEventListener("mouseleave", () => { slot.style.background = "rgba(40,40,40,0.6)"; });
         const idx = i;
+        slot.addEventListener("dragstart", (e) => {
+            const graph = getGraph();
+            const state = loadSlots()[idx];
+            if (!graph || !state) {
+                e.preventDefault();
+                return;
+            }
+            draggedSlot = { graph, idx, state };
+            e.stopPropagation();
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("application/x-xzg-viewport-slot", String(idx));
+        });
+        slot.addEventListener("dragover", (e) => {
+            if (!draggedSlot || draggedSlot.idx === idx || draggedSlot.graph !== getGraph()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = "move";
+            slot.classList.add("xzg-vp-drop-target");
+        });
+        slot.addEventListener("dragleave", (e) => {
+            if (!slot.contains(e.relatedTarget)) slot.classList.remove("xzg-vp-drop-target");
+        });
+        slot.addEventListener("drop", (e) => {
+            if (!draggedSlot) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const { graph, idx: from, state } = draggedSlot;
+            draggedSlot = null;
+            slot.classList.remove("xzg-vp-drop-target");
+            if (from === idx || graph !== getGraph()) return;
+
+            const current = loadSlots();
+            if (current[from] !== state) return;
+            const swapping = !!current[idx];
+            [current[from], current[idx]] = [current[idx], current[from]];
+            saveSlots(current);
+            reloadSlotsForCurrentWorkflow();
+            showToast(swapping ? `已交换编号 ${from + 1} 和 ${idx + 1}` : `已移到编号 ${idx + 1}`);
+        });
+        slot.addEventListener("dragend", () => {
+            draggedSlot = null;
+            slotEls.forEach(el => el.classList.remove("xzg-vp-drop-target"));
+        });
         slot.addEventListener("click", (e) => {
             e.preventDefault(); e.stopPropagation();
             if (slots[idx]) {
                 animateViewState(slots[idx]);
                 flashMainIcon(idx);
-                setExpanded(false);
             } else {
                 flashMainIcon(idx);
             }
         });
         slot.addEventListener("contextmenu", (e) => {
             e.preventDefault(); e.stopPropagation();
-            const state = getViewState();
-            if (state) {
-                slots[idx] = state;
-                saveSlots(slots);
-                updateSlotVisual(idx);
-                updateMainIcon();
-                flashMainIcon(idx);
-                setExpanded(false);
-            }
+            deleteSlot(idx, slots[idx], getGraph());
         });
-        slotPanel.appendChild(slot);
+        controls.appendChild(slot);
         slotEls.push(slot);
         updateSlotVisual(i);
     }
@@ -566,9 +684,8 @@ function buildSlotPanel() {
         saveSlots(slots);
         for (let i = 0; i < SLOT_COUNT; i++) updateSlotVisual(i);
         updateMainIcon();
-        setExpanded(false);
     });
-    slotPanel.appendChild(clearBtn);
+    controls.appendChild(clearBtn);
 
     // ── 通用下拉列表构造器 ──
     let openDropdown = null;   // 当前打开的下拉引用
@@ -728,7 +845,7 @@ function buildSlotPanel() {
             speedDropdown._updateBtn?.();
         },
     });
-    slotPanel.appendChild(speedDropdown);
+    controls.appendChild(speedDropdown);
 
     // 缓动下拉
     const easeDropdown = buildDropdown({
@@ -754,7 +871,7 @@ function buildSlotPanel() {
             easeDropdown._updateBtn?.();
         },
     });
-    slotPanel.appendChild(easeDropdown);
+    controls.appendChild(easeDropdown);
 
     // 使用说明
     const helpBtn = document.createElement("div");
@@ -785,10 +902,10 @@ function buildSlotPanel() {
         e.preventDefault(); e.stopPropagation();
         showHelpDialog();
     });
-    slotPanel.appendChild(helpBtn);
+    controls.appendChild(helpBtn);
 
     document.body.appendChild(slotPanel);
-    window.addEventListener("resize", () => { if (expanded) positionSlotPanel(); });
+    window.addEventListener("resize", () => { if (expanded || deleteMenu) positionSlotPanel(); });
 }
 
 function showHelpDialog() {
@@ -812,7 +929,10 @@ function showHelpDialog() {
     `;
     dialog.innerHTML = `
         <div style="font-size:15px;color:${GOLD};margin-bottom:12px;font-weight:bold;">视角锁定 使用说明</div>
-        <div><span style="color:${GOLD};">右键</span> 槽位（1-9）：记录当前视角</div>
+        <div><span style="color:${GOLD};">左键点击视角锁定图标</span>：按数字键 1–${SLOT_COUNT} 保存当前视角</div>
+        <div><span style="color:${GOLD};">右键点击视角锁定图标</span>：打开删除菜单</div>
+        <div><span style="color:${GOLD};">右键</span> 已记录的槽位：清空该编号</div>
+        <div><span style="color:${GOLD};">拖动</span> 已记录的槽位：交换编号，或移动到空槽位</div>
         <div><span style="color:${GOLD};">左键</span> 槽位（1-9）：恢复对应视角</div>
         <div><span style="color:${GOLD};">键盘 1-9</span>：快捷恢复对应视角</div>
         <div><span style="color:${GOLD};">垃圾桶</span>：清空所有记录</div>
@@ -938,7 +1058,13 @@ function init() {
     initialized = true;
     // 全局监听只注册一次，内部以 featureEnabled 门控（开关切换不重复注册）
     document.addEventListener("keydown", (e) => {
-        if (!featureEnabled) return;
+        if (!featureEnabled || e.isComposing || e.defaultPrevented) return;
+        if (e.key === "Escape" && deleteMenu) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setExpanded(false);
+            return;
+        }
         // 放行所有可编辑上下文，避免劫持其它插件的文本框输入数字键。
         // contenteditable（自定义编辑器）的 tag 是 div/span，需额外判断。
         const et = e.target;
@@ -951,10 +1077,15 @@ function init() {
             !!(et && et.closest && et.closest('[contenteditable="true"]'));
         if (editable) return;
         if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return;
-        if (e.key >= "1" && e.key <= "9") {
+        if (/^[1-9]$/.test(e.key)) {
             const idx = parseInt(e.key) - 1;
             if (idx >= SLOT_COUNT) return;
             e.preventDefault();
+            if (expanded) {
+                e.stopImmediatePropagation();
+                if (!e.repeat) recordSlot(idx);
+                return;
+            }
             if (slots[idx]) {
                 animateViewState(slots[idx]);
                 flashMainIcon(idx);
@@ -963,13 +1094,14 @@ function init() {
                 flashMainIcon(idx);
             }
         }
-    });
+    }, true);
 
-    // 点击空白收起
+    // 点击空白收起删除菜单
     document.addEventListener("mousedown", (e) => {
-        if (!featureEnabled || !expanded) return;
+        if (!featureEnabled || !deleteMenu) return;
         if (menuBtn?.contains(e.target)) return;
         if (slotPanel?.contains(e.target)) return;
+        if (deleteMenu?.contains(e.target)) return;
         setExpanded(false);
     }, true);
 
@@ -1012,6 +1144,7 @@ function setViewportLockEnabled(v) {
         // 移除缩放定位按钮后重排，保持剩余按钮（快剪→CPU/GPU 监测→xzglogo）顺序固定
         window.XZGOrderTopMenuButtons?.(findMenuContainer());
         if (slotPanel) { slotPanel.remove(); slotPanel = null; }
+        slotEls = [];
         if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
         featureStarted = false;
     }
@@ -1024,6 +1157,29 @@ if (!document.getElementById("xzg-viewport-lock-style-v3")) {
     style.textContent = `
         .xzg-vp-menu-btn.xzg-vp-active { background: var(--comfy-input-bg,#353535) !important; }
         .xzg-vp-slot:hover { transform: scale(1.05); }
+        .xzg-vp-slot.xzg-vp-drop-target { outline:2px solid ${TOOLBAR_GOLD}; }
+        .xzg-vp-close {
+            flex:none;width:26px;height:26px;padding:0;cursor:pointer;
+            border:0;border-radius:5px;background:#b91c1c;
+            color:#fff;font-size:20px;font-weight:700;line-height:1;
+        }
+        .xzg-vp-close:hover,.xzg-vp-close:focus-visible {
+            background:#dc2626;
+        }
+        .xzg-vp-delete-menu {
+            position:fixed;z-index:10000;display:grid;gap:2px;padding:5px;
+            width:max-content;max-width:calc(100vw - 8px);box-sizing:border-box;
+            background:var(--comfy-menu-bg,#242424);color:var(--input-text,#ddd);
+            border:1px solid #555;border-radius:8px;font-size:12px;
+            box-shadow:0 4px 16px #0006;max-height:calc(100vh - 16px);overflow:auto;
+        }
+        .xzg-vp-delete-menu button {
+            padding:6px 12px;text-align:left;cursor:pointer;color:inherit;
+            background:transparent;border:0;border-radius:4px;
+        }
+        .xzg-vp-delete-menu button:hover,.xzg-vp-delete-menu button:focus-visible {
+            background:var(--comfy-input-bg,#353535);
+        }
     `;
     document.head.appendChild(style);
 }

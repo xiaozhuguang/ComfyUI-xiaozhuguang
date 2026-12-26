@@ -44,17 +44,10 @@ huggingface_hub       # 模型缺失时自动从 HuggingFace 下载
 ultralytics           # YOLO 水印检测推理（Loader 懒加载，仅水印节点需要）
 lap                   # 追踪链路线性分配（ultralytics 依赖项，显式声明防缺失）
 
-# ---------- 图片姿态编辑器（VNCCS Pose Studio / SAM 3D Body） ----------
-# 合并自内置子模块 requirements.txt；torch、torchvision、numpy、Pillow、
-# opencv-python、huggingface_hub、transformers、safetensors、omegaconf、yacs、timm 已在上方声明。
-# SAM 3D Body 识别模型权重需另行安装，pip 不会下载权重。
+# ---------- 其他后端依赖（aiohttp 路由 / xzg_vfi 的 yaml 配置） ----------
 aiohttp
-av
-kornia
-pytorch-lightning
 pyyaml
 einops
-roma
 tqdm
 
 # ---------- 可选依赖（按需安装，缺失不影响插件启动和其它节点） ----------

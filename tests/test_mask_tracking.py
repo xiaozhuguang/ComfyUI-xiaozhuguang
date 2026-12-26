@@ -33,13 +33,26 @@ class MaskTrackingTest(unittest.TestCase):
         self.target[59:85, 141:173] = patch + 50
         self.outline = np.array([[70, 75], [102, 75], [102, 101], [70, 101]])
 
-    def track(self, images, pins=None, reverse=False):
+    def track(self, images, pins=None, reverse=False, cloud=False):
         size = np.array(self.reference.shape[::-1])
         rgb = np.repeat(np.stack(images)[..., None], 3, axis=-1)
         frames = (rgb.astype(np.float32) / 255).view(Frames)
         start, end = (len(images) - 1, 0) if reverse else (0, len(images) - 1)
         return track_outline(frames, list(range(len(images))), start, end,
-                             (self.outline / size).tolist(), pins=pins)
+                             (self.outline / size).tolist(), pins=pins, cloud=cloud)
+
+    def test_cloud_samples_inside_concave_outline_and_tracks_motion(self):
+        texture = np.random.default_rng(7).integers(30, 200, self.reference.shape, dtype=np.uint8)
+        self.outline = np.array([[40, 35], [145, 35], [145, 70], [85, 70], [85, 130], [40, 130]])
+        dx, dy = 5, 3
+        moved = cv2.warpAffine(texture, np.float32([[1, 0, dx], [0, 1, dy]]), texture.shape[::-1])
+        result = self.track([texture, moved], cloud=True)
+        self.assertEqual(result["reliable"], [True])
+        self.assertGreater(len(result["cloud_start"]), 30)
+        self.assertGreater(len(result["cloud_frames"][0]), 30)
+        for x, y in result["cloud_start"]:
+            self.assertGreater(cv2.pointPolygonTest(self.outline.astype(np.int32), (x * 320, y * 180), False), 0)
+        np.testing.assert_allclose(np.array(result["transforms"][0])[:2, 2] * [320, 180], [dx, dy], atol=.5)
 
     def test_pin_reacquires_outside_mask_after_gap_in_both_directions(self):
         self.outline += 50

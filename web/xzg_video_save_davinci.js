@@ -4,6 +4,7 @@ import { xzgOrderedPreviewActions, xzgPreviewButtonVisible, xzgGetPreviewButtonG
 import { xzgCopyFiles } from "./xzg_codex_upload.js";
 import { xzgAddFrameCaptureMenu } from "./xzg_frame_capture.js";
 import { xzgShowLoaderTargetSelector } from "./xzg_image_save.js";
+import { getVideoUrl } from "./xzg_video_loader.js";
 
 // 小珠光视频保存-化神级（XiaozhuguangVideoSaveDaVinci）
 // 复用「小珠光视频保存」的全部交互（预览/缓存/恢复见父类 xzg_video_combine.js 注册器），
@@ -16,6 +17,8 @@ async function _sendSavedVideoToLoader(node, target) {
     try {
         const info = _getSavedVideoInfo(node);
         if (!info) throw new Error("请先保存或预览视频");
+        const widget = target.widgets?.find(w => w.name === "视频");
+        if (!widget) throw new Error("视频加载器尚未就绪");
         let name = (info.subfolder ? `${info.subfolder}/` : "") + info.filename;
         let type = info.type || "output";
         if (info.abs_token) {
@@ -28,12 +31,18 @@ async function _sendSavedVideoToLoader(node, target) {
             name = data.name;
             type = "input";
         }
-        const widget = target.widgets?.find(w => w.name === "视频");
-        if (!widget) throw new Error("视频加载器尚未就绪");
-        const annotated = `${name} [${type}]`;
-        if (Array.isArray(widget.options?.values) && !widget.options.values.includes(annotated)) widget.options.values.push(annotated);
-        widget.value = annotated;
-        widget.callback?.(annotated);
+        const selection = type === "input" ? name : `${name} [${type}]`;
+        widget.options ||= {};
+        const values = widget.options.values;
+        if (!Array.isArray(values) || !values.includes(selection)) {
+            widget.options.values = [...(Array.isArray(values) ? values : []), selection];
+        }
+        const previousSource = target._xzgVideoPlayer?._src;
+        widget.value = selection;
+        widget.callback?.(selection);
+        const player = target._xzgVideoPlayer;
+        if (player?.load && player._src === previousSource) player.load(getVideoUrl(selection));
+        target._xzgRenderVideoQueue?.();
         target.setDirtyCanvas?.(true, true);
         _toast("已发送到视频加载器-化神级");
     } catch (error) {
@@ -43,7 +52,8 @@ async function _sendSavedVideoToLoader(node, target) {
 
 function _savedVideoMenu(node) {
     if (!xzgMenuItemVisible(node, SEND_VIDEO_MENU)) return [];
-    const targets = (node.graph?.nodes || app.graph?.nodes || []).filter(n => n.type === "XiaozhuguangVideoLoaderDaVinci" && n.mode !== 2 && n.mode !== 4);
+    const graph = node.graph || app.graph;
+    const targets = (graph?.nodes || graph?._nodes || []).filter(n => n.type === "XiaozhuguangVideoLoaderDaVinci" && n.mode !== 2 && n.mode !== 4);
     const ready = !!_getSavedVideoInfo(node);
     const send = target => _sendSavedVideoToLoader(node, target);
     const item = { content: "发送到视频加载器", disabled: !ready };
@@ -698,8 +708,13 @@ app.registerExtension({
 
         // 右键菜单：截取预览当前帧 → 上传 input → 发送到小珠光图像加载器
         // （菜单项可在 设置 → 小珠光 中关闭，见 xzg_frame_capture.js）
-        // 保存节点只在预览区提供右键菜单，节点级右键不再显示截帧/发送到视频加载器。
         xzgAddFrameCaptureMenu(nodeType);
+        const originalMenu = nodeType.prototype.getExtraMenuOptions;
+        nodeType.prototype.getExtraMenuOptions = function (canvas, options) {
+            const result = originalMenu?.apply(this, arguments);
+            options?.push(..._savedVideoMenu(this));
+            return result;
+        };
         const originalCreated = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function () {
             const result = originalCreated?.apply(this, arguments);

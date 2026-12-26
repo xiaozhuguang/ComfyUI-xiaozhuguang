@@ -7,21 +7,6 @@ import { showMediaLibrary } from "./xzg_media_library.js";
 import { xzgCopyFiles } from "./xzg_codex_upload.js";
 import { xzgPreviewButtonVisible, xzgShowLoaderSettings, xzgCloseLoaderSettings, xzgGetPreviewButtonGap, xzgSetPreviewButtonsDefaultHidden } from "./xzg_loader_settings.js";
 
-let _xzgBackendSessionRequest = null;
-function getImageLoaderBackendSessionId() {
-    if (!_xzgBackendSessionRequest) {
-        const request = api.fetchApi("/xzg/backend-session")
-            .then(response => response.ok ? response.json() : null)
-            .then(result => typeof result?.session_id === "string" && result.session_id ? result.session_id : null)
-            .catch(() => null);
-        const wrapped = request.finally(() => {
-            if (_xzgBackendSessionRequest === wrapped) _xzgBackendSessionRequest = null;
-        });
-        _xzgBackendSessionRequest = wrapped;
-    }
-    return _xzgBackendSessionRequest;
-}
-
 // ═══════════════════════════════════════════════
 //  小珠光图像加载器 · 前端
 //  可视化图片卡片网格（参考 Apt_Preset 实现方式）
@@ -162,14 +147,6 @@ function setNameList(node, names) {
     const w = getImageListWidget(node);
     if (!w) return;
     const next = Array.isArray(names) ? names : [];
-    const savedPoseStates = node?.properties?.xzg_pose_capture_states;
-    if (savedPoseStates && typeof savedPoseStates === "object") {
-        const keep = new Set(next);
-        for (const imageName of Object.keys(savedPoseStates)) {
-            if (!keep.has(imageName)) delete savedPoseStates[imageName];
-        }
-        if (!Object.keys(savedPoseStates).length) delete node.properties.xzg_pose_capture_states;
-    }
     w.value = next.join("\n");
     w.callback?.(w.value, app.canvas, node);
 }
@@ -499,7 +476,7 @@ async function xzgSaveImagesBatch(items) {
     if (_imgLoaderBatchSaving || !items.length) return false;
     _imgLoaderBatchSaving = true;
     try {
-        const { zipSync } = await import("./vnccs_pose_vendor/spark/libs/fflate.module.js");
+        const { zipSync } = await import("./libs/fflate.module.js");
         const files = Object.create(null);
         const usedNames = new Set();
         for (const item of items) {
@@ -644,12 +621,23 @@ function attachImageLoaderDOMWidget(node, ui, updateToolbar) {
     const RESIZE_CORNER_CLIP =
         "polygon(0 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%)";
     let lastClip, lastHost;
+    // Vue 前端可能在容器与 .dom-widget 之间插入中间层（或重建包裹层），
+    // 因此每次同步都从容器向上查找真正的 widget 根元素来应用裁剪。
     ui.syncPreviewClip = () => {
-        const parent = ui.container.parentElement;
-        if (!ui.container.isConnected || !parent || parent.classList.contains("xzg-img-edit-workspace")) return;
-        const host = parent.classList.contains("dom-widget") ? parent : ui.container;
+        if (!ui.container.isConnected) return;
+        let host = ui.container.parentElement;
+        let depth = 0;
+        while (host && depth < 5) {
+            if (host.classList.contains("xzg-img-edit-workspace")) return;
+            if (host.classList.contains("dom-widget")) break;
+            host = host.parentElement;
+            depth++;
+        }
+        host = host?.classList.contains("dom-widget") ? host : ui.container;
         const clip = imageLoaderClip(node, host, app.canvas, RESIZE_CORNER_CLIP);
-        if (host !== lastHost || clip !== lastClip || !host.style.clipPath) {
+        // Vue 前端会重写 .dom-widget 的内联样式（clip-path 被重置为 none），
+        // 因此必须校验元素当前实际值，而不是依赖上次写入的记忆。
+        if (host !== lastHost || host.style.clipPath !== clip) {
             host.style.clipPath = clip;
             lastHost = host;
             lastClip = clip;
@@ -1087,52 +1075,6 @@ function createImgBatchUI(node) {
 
         if (imageName) {
             appendContextMenuDivider();
-            const savedPoseStates = node.properties?.xzg_pose_capture_states || {};
-            const savedPoseState = savedPoseStates[imageName];
-            const hasPoseData = typeof savedPoseState?.pose_data === "string" && !!savedPoseState.pose_data;
-            if (hasPoseData) {
-                const poseEditorItem = document.createElement("div");
-                poseEditorItem.textContent = xzgT("编辑姿势", "Edit Pose");
-                poseEditorItem.style.cssText = "padding:6px 14px;cursor:pointer;white-space:nowrap;color:#66CC99;";
-                poseEditorItem.addEventListener("mouseenter", () => { poseEditorItem.style.background = "var(--comfy-input-bg)"; });
-                poseEditorItem.addEventListener("mouseleave", () => { poseEditorItem.style.background = ""; });
-                poseEditorItem.addEventListener("click", async () => {
-                    hideContextMenu();
-                    let canContinuePose = false;
-                    if (savedPoseState) {
-                        const backendSessionId = await getImageLoaderBackendSessionId();
-                        canContinuePose = !!backendSessionId
-                            && savedPoseState.backend_session_id === backendSessionId
-                            && typeof savedPoseState.pose_data === "string";
-                    }
-                    if (canContinuePose) openPoseStudio(null, savedPoseState.pose_data, imageName);
-                    else openPoseStudio(imageName, null, imageName);
-                });
-                contextMenu.appendChild(poseEditorItem);
-            }
-            const poseBackgroundItem = document.createElement("div");
-            poseBackgroundItem.textContent = xzgT("以此图为背景编辑姿势", "Edit Pose with This Image as Background");
-            poseBackgroundItem.style.cssText = "padding:6px 14px;cursor:pointer;white-space:nowrap;color:#66CC99;";
-            poseBackgroundItem.addEventListener("mouseenter", () => { poseBackgroundItem.style.background = "var(--comfy-input-bg)"; });
-            poseBackgroundItem.addEventListener("mouseleave", () => { poseBackgroundItem.style.background = ""; });
-            poseBackgroundItem.addEventListener("click", () => {
-                hideContextMenu();
-                openPoseStudio(imageName, null, imageName);
-            });
-            contextMenu.appendChild(poseBackgroundItem);
-            if (!hasPoseData) {
-                const poseFromImageItem = document.createElement("div");
-                poseFromImageItem.textContent = xzgT("以此图获取姿势", "Get Pose from This Image");
-                poseFromImageItem.style.cssText = "padding:6px 14px;cursor:pointer;white-space:nowrap;color:#66CC99;";
-                poseFromImageItem.addEventListener("mouseenter", () => { poseFromImageItem.style.background = "var(--comfy-input-bg)"; });
-                poseFromImageItem.addEventListener("mouseleave", () => { poseFromImageItem.style.background = ""; });
-                poseFromImageItem.addEventListener("click", () => {
-                    hideContextMenu();
-                    openPoseStudio(null, null, imageName, imageName, { clearCharactersBeforePoseImport: true });
-                });
-                contextMenu.appendChild(poseFromImageItem);
-            }
-            appendContextMenuDivider();
         }
 
         if (imageName && !multi) {
@@ -1484,7 +1426,6 @@ function createImgBatchUI(node) {
         input: '<svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v5"/><path d="M9 13l3 3 3-3"/></svg>',
         output: '<svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 14V9"/><path d="M9 12l3-3 3 3"/></svg>',
         media: '<svg viewBox="0 0 24 24"><path d="M3 8a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="9" cy="12" r="1"/><path d="m6 17 4-3 2 2 2-2 4 3"/></svg>',
-        pose: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><path d="m9 20 3-6 3 6M6 8l6 2 6-2M12 10v4"/></svg>',
         settings: '<svg viewBox="0 0 24 24"><path d="M19.73 9.93L21.85 10.26L21.85 13.74L19.73 14.07L18.93 16.00L20.19 17.74L17.74 20.19L16.00 18.93L14.07 19.73L13.74 21.85L10.26 21.85L9.93 19.73L8.00 18.93L6.26 20.19L3.81 17.74L5.07 16.00L4.27 14.07L2.15 13.74L2.15 10.26L4.27 9.93L5.07 8.00L3.81 6.26L6.26 3.81L8.00 5.07L9.93 4.27L10.26 2.15L13.74 2.15L14.07 4.27L16.00 5.07L17.74 3.81L20.19 6.26L18.93 8.00Z"/><circle cx="12" cy="12" r="3.2"/></svg>',
         del: '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
         clear: '<svg viewBox="0 0 24 24"><path d="M19 5L9.5 14.5"/><path d="M8 19l-3 3"/><path d="M13 20.5l-4 4"/><path d="M6.5 8.5l.01 0"/><path d="M10 6l.01 0"/><path d="M15 17l-2 2"/><path d="M12.5 12.5L17 8"/></svg>',
@@ -1589,7 +1530,6 @@ function createImgBatchUI(node) {
     const folderBtn = mkBtn(xzgT(".input", ".input"), xzgT("从input文件夹选择", "Select from input folder"), "input");
     const outputBtn = mkBtn(xzgT(".output", ".output"), xzgT("从output文件夹选择", "Select from output folder"), "output");
     const mediaBtn = mkBtn(xzgT("资源媒体", "Media assets"), xzgT("打开资源媒体库", "Open media library"), "media");
-    const poseBtn = mkBtn(xzgT("姿势编辑器", "Pose editor"), xzgT("打开姿势编辑器，从姿势库加载并确认图片", "Open pose editor and load an image from the pose library"), "pose");
     const clipboardBtn = document.createElement("button");
     clipboardBtn.textContent = xzgT("复制到剪贴板", "Copy to clipboard");
     clipboardBtn.title = xzgT("复制选中的原图文件，在目标应用按 Ctrl+V 粘贴", "Copy selected original files; paste with Ctrl+V in the target app");
@@ -1655,7 +1595,6 @@ function createImgBatchUI(node) {
     actionGroup.appendChild(folderBtn);
     actionGroup.appendChild(outputBtn);
     actionGroup.appendChild(mediaBtn);
-    actionGroup.appendChild(poseBtn);
     actionGroup.appendChild(mediaMaskDivider);
     const safetyActionGroup = document.createElement("div");
     safetyActionGroup.style.cssText = `display:flex;flex-direction:column;gap:${initialActionGap};width:100%;margin-top:4px;`;
@@ -2654,7 +2593,7 @@ function createImgBatchUI(node) {
         cropSizeRow.style.display = cropEnabled && !maskEnabled ? "flex" : "none";
         cropPaddingRow.style.display = (!cropEnabled || maskEnabled) ? "none" : "";
         // 开启编辑模式时隐藏上传/.input/.output/删除/清空按钮及左下角单图/列表批次按钮，避免误操作
-        const actionBtns = [uploadBtn, folderBtn, outputBtn, mediaBtn, poseBtn, clearAllEditsBtn, deleteBtn, clearBtn, uploadModeBtn, modeBtn, alignBtn, maxImgInput];
+        const actionBtns = [uploadBtn, folderBtn, outputBtn, mediaBtn, clearAllEditsBtn, deleteBtn, clearBtn, uploadModeBtn, modeBtn, alignBtn, maxImgInput];
         actionBtns.forEach(btn => { btn.style.display = editing ? "none" : ""; });
         safetyActionGroup.style.display = editing ? "none" : "flex";
         mediaMaskDivider.style.display = editing ? "none" : "block";
@@ -3705,7 +3644,6 @@ function createImgBatchUI(node) {
                 <div style="opacity:0.5;padding-left:12px;">${xzgTh("点击上传或双击预览区；支持多选", "Click Upload or double-click preview; multi-select supported")}</div>
                 <div style="opacity:0.5;padding-left:12px;">${xzgTh(".input 从输入文件夹选择", ".input Select from input folder")}</div>
                 <div style="opacity:0.5;padding-left:12px;">${xzgTh(".output 从输出文件夹选择", ".output Select from output folder")}</div>
-                <div style="opacity:0.5;padding-left:12px;">${xzgTh("姿势编辑器：姿势库双击应用，确定姿势后载入图片", "Pose editor: Double-click a library pose to apply; confirm to load its image")}</div>
                 <div style="opacity:0.5;padding-left:12px;">${xzgTh("多图模式可继续追加；单图模式会替换当前图片", "Multi mode appends images; Single mode replaces the current image")}</div>
             </div>
 
@@ -6718,233 +6656,6 @@ function createImgBatchUI(node) {
         showFolderDialog("/xzg_output_files", "output", " [output]", true, getSelColor());
     });
 
-    let poseStudio = null;
-    let poseStudioRemoved = false;
-    let poseStudioReplaceImageName = null;
-    let poseStudioSourceImageName = null;
-    async function openPoseStudio(backgroundImageName = null, poseDataSnapshot = null, replaceImageName = null, poseImageName = null, {
-        clearCharactersBeforePoseImport = false,
-    } = {}) {
-        if (poseBtn.disabled) return;
-        poseBtn.disabled = true;
-        poseStudioReplaceImageName = replaceImageName;
-        poseStudioSourceImageName = node.properties?.xzg_pose_capture_states?.[replaceImageName]?.source_image_name
-            || (!poseDataSnapshot ? replaceImageName : null);
-        try {
-            const currentBackendSessionId = await getImageLoaderBackendSessionId();
-            if (!currentBackendSessionId) throw new Error(xzgT("无法确认后端会话，请检查 ComfyUI 连接。", "Could not verify the backend session. Check the ComfyUI connection."));
-            node.properties ||= {};
-            let storedBackendSessionId = node.properties.xzg_pose_backend_session_id;
-            if (!storedBackendSessionId && node.properties.xzg_pose_studio) {
-                try { storedBackendSessionId = JSON.parse(node.properties.xzg_pose_studio)?.backend_session_id || null; } catch (_) {}
-            }
-            if (storedBackendSessionId && storedBackendSessionId !== currentBackendSessionId) {
-                node.properties.xzg_pose_studio = "";
-                delete node.properties.xzg_pose_capture_states;
-                node.properties.xzg_pose_backend_session_id = currentBackendSessionId;
-                if (poseStudio?.node) {
-                    poseStudio.node._vnccsBackendSessionId = currentBackendSessionId;
-                    poseStudio.node._vnccsTransientStateClearedForBoot = null;
-                    poseStudio.node._vnccsBackendSessionPreparation = null;
-                    poseStudio.loadFromNode();
-                }
-            }
-            if (poseDataSnapshot) node.properties.xzg_pose_studio = poseDataSnapshot;
-            let backgroundFile = null;
-            let poseImageFile = null;
-            if (backgroundImageName) {
-                const response = await fetch(getOriginalImageUrl(backgroundImageName));
-                if (!response.ok) throw new Error(xzgT("无法读取背景图片。", "Could not read background image."));
-                backgroundFile = new File([await response.blob()], "background.png");
-            if (poseStudioRemoved) return;
-            }
-            if (poseImageName) {
-                const response = await fetch(getOriginalImageUrl(poseImageName));
-                if (!response.ok) throw new Error(xzgT("无法读取用于识别姿势的图片。", "Could not read the image for pose detection."));
-                const blob = await response.blob();
-                const filename = String(poseImageName).split(/[\\/]/).pop() || "pose-source.png";
-                poseImageFile = new File([blob], filename, { type: blob.type || "image/png" });
-            }
-            if (!poseStudio) {
-                const { PoseStudioWidget } = await import("./xzg_image_pose_editor_ctrl_character_controls.js?v=20261102.hint-toggle1");
-                if (poseStudioRemoved) return;
-                // Keep editor state in properties, without adding widgets that
-                // would shift the loader's existing serialized widget values.
-                const stateWidget = {
-                    name: "pose_data",
-                    get value() { return node.properties?.xzg_pose_studio || ""; },
-                    set value(value) {
-                        node.properties ||= {};
-                        node.properties.xzg_pose_studio = value;
-                    },
-                };
-                const editorNode = {
-                    id: `xzg_image_loader_${node.id}`,
-                    widgets: [stateWidget],
-                    setDirtyCanvas: (...args) => node.setDirtyCanvas?.(...args),
-                };
-                poseStudio = new PoseStudioWidget(editorNode, {
-                    standalone: true,
-                    onConfirm: async (capture) => {
-                        if (poseStudioRemoved) throw new Error("图片加载器已删除。");
-                        const currentNames = parseNameList(getImageListWidget(node)?.value);
-                        const targetImageName = poseStudioReplaceImageName;
-                        const replaceIndex = targetImageName ? currentNames.indexOf(targetImageName) : -1;
-                        if (targetImageName && replaceIndex < 0) {
-                            throw new Error(xzgT("原姿势图片已不存在，无法替换。", "The original pose image no longer exists and cannot be replaced."));
-                        }
-                        if (!poseStudio?.characters?.length && targetImageName && poseStudioSourceImageName) {
-                            currentNames[replaceIndex] = poseStudioSourceImageName;
-                            const states = node.properties?.xzg_pose_capture_states;
-                            if (states) {
-                                delete states[targetImageName];
-                                if (!Object.keys(states).length) delete node.properties.xzg_pose_capture_states;
-                            }
-                            setNameList(node, currentNames);
-                            setIndex(node, replaceIndex);
-                            redraw(true);
-                            return;
-                        }
-                        if (!poseStudio?.characters?.length && !capture) return;
-                        const response = await fetch(capture);
-                        if (!response.ok) throw new Error("无法读取姿势图片。");
-                        const file = new File([await response.blob()], `xzg_pose_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`, { type: "image/png" });
-                        const name = await uploadOneImage(file);
-                        if (!name) throw new Error("姿势图片上传失败。");
-                        if (poseStudioRemoved) return;
-                        let nextIndex;
-                        if (targetImageName) {
-                            const names = parseNameList(getImageListWidget(node)?.value);
-                            const currentReplaceIndex = names.indexOf(targetImageName);
-                            if (currentReplaceIndex < 0) {
-                                throw new Error(xzgT("原姿势图片已不存在，无法替换。", "The original pose image no longer exists and cannot be replaced."));
-                            }
-                            names[currentReplaceIndex] = name;
-                            nextIndex = currentReplaceIndex;
-                            setNameList(node, names);
-                        } else {
-                            const names = uploadMode === "replace" ? [] : parseNameList(getImageListWidget(node)?.value);
-                            nextIndex = names.length;
-                            setNameList(node, names.concat(name));
-                        }
-                        setIndex(node, nextIndex);
-                        const poseData = node.properties?.xzg_pose_studio;
-                        let backendSessionId = node.properties?.xzg_pose_backend_session_id || null;
-                        try {
-                            const parsedPoseData = typeof poseData === "string" ? JSON.parse(poseData) : null;
-                            backendSessionId = parsedPoseData?.backend_session_id || backendSessionId;
-                        } catch (_) {}
-                        const savedPoseStates = node.properties?.xzg_pose_capture_states;
-                        if (savedPoseStates && targetImageName) delete savedPoseStates[targetImageName];
-                        const hasCharacters = !!poseStudio?.characters?.length;
-                        if (!hasCharacters && savedPoseStates) {
-                            delete savedPoseStates[name];
-                            if (!Object.keys(savedPoseStates).length) delete node.properties.xzg_pose_capture_states;
-                        }
-                        if (hasCharacters && poseData && backendSessionId) {
-                            node.properties ||= {};
-                            node.properties.xzg_pose_backend_session_id = backendSessionId;
-                            node.properties.xzg_pose_capture_states ||= {};
-                            node.properties.xzg_pose_capture_states[name] = {
-                                backend_session_id: backendSessionId,
-                                pose_data: poseData,
-                                source_image_name: poseStudioSourceImageName,
-                            };
-                        }
-                        redraw(true);
-                    },
-                });
-                // Clear pose-editor-only state from the previous browser
-                // session before the first hydration or fullscreen paint.
-                await poseStudio.clearTransientStateForCurrentBoot?.();
-                poseStudio.loadFromNode({ preserveViewport: !!poseDataSnapshot });
-            } else if (poseDataSnapshot) {
-                poseStudio.node._vnccsBackendSessionPreparation = null;
-                poseStudio.node._vnccsBackendSessionId = currentBackendSessionId;
-                poseStudio.loadFromNode({ preserveViewport: true });
-            }
-            await poseStudio.openFullscreen();
-            // Restoring a saved scene already hydrates its models. Do not
-            // rebuild them on every open or race that hydration with loadModel.
-            await poseStudio.awaitReadyForCompositeCapture();
-            if (!poseStudioRemoved && poseStudio.characters.length > 0 && !poseStudio.viewer?.isInitialized()) {
-                await poseStudio.loadModel();
-            } else if (!poseStudioRemoved && poseStudio.characters.length === 0) {
-                poseStudio.viewer?.setMannequinVisible?.(false);
-                poseStudio.viewer?.requestRender?.();
-            }
-            if (!poseStudioRemoved) {
-                if (backgroundFile) {
-                    await poseStudio.clearAllCharacters();
-                    if (poseStudioRemoved) return;
-                    poseStudio.handleRefImport({ target: { files: [backgroundFile], value: "" } });
-                    await poseStudio._referenceReadPromise;
-                    if (poseStudioRemoved) return;
-                    if (poseStudio._referenceReadError) throw new Error(poseStudio._referenceReadError);
-                }
-                if (poseImageFile) {
-                    const button = poseStudio?._fullscreenImportButton;
-                    try {
-                        if (clearCharactersBeforePoseImport) {
-                            await poseStudio.clearAllCharacters();
-                            if (poseStudioRemoved) return;
-                            poseStudio._referenceReadToken = (poseStudio._referenceReadToken || 0) + 1;
-                            await poseStudio._referenceReadPromise;
-                            poseStudio._referenceReadError = null;
-                            poseStudio.exportParams.background_url = null;
-                            poseStudio.viewer?.removeReferenceImage?.();
-                            poseStudio.updateBackgroundControls();
-                            if (poseStudio.fileRefInput) poseStudio.fileRefInput.value = "";
-                            if (poseStudio.refBtn) {
-                                poseStudio.refBtn.innerHTML = '<span class="vnccs-ps-btn-icon">🖼️</span> Background';
-                                poseStudio.refBtn.classList.remove("danger");
-                            }
-                        }
-                        await poseStudio.getPoseFromImageFile(poseImageFile, {
-                            autoUnload: false,
-                            applyMode: "pose_from_image",
-                            onProgress: (value, message = "") => {
-                                if (!button) return;
-                                const percent = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
-                                button.disabled = true;
-                                button.textContent = `识别中 ${percent}%`;
-                                button.title = message || "正在根据所选缩略图获取姿势";
-                            },
-                        });
-                    } finally {
-                        if (button) {
-                            button.disabled = false;
-                            button.textContent = "通过图片获取姿势";
-                            button.title = "上传图片识别姿势；确定姿势并返回画布后卸载识别模型";
-                        }
-                    }
-                }
-                poseStudio.updateCaptureCameraPreview();
-                poseStudio.resize();
-                if (poseDataSnapshot) {
-                    // Fullscreen layout and model hydration can each update the
-                    // viewport after loadFromNode. Reapply the saved per-pose
-                    // framing last so the character stays in the same place
-                    // relative to its capture frame when continuing this pose.
-                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-                    if (poseStudioRemoved) return;
-                    await poseStudio.awaitReadyForCompositeCapture();
-                    poseStudio.restoreActivePoseCameraParams({ updateViewer: true });
-                    poseStudio.updateCharacterScene({ poseIndex: poseStudio.activeTab });
-                    poseStudio.updateCaptureCameraPreview();
-                }
-            }
-        } catch (error) {
-            xzgAlert(`${xzgT("打开姿势编辑器失败", "Could not open pose editor")}: ${error?.message || error}`);
-        } finally {
-            poseBtn.disabled = false;
-        }
-    }
-    poseBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        openPoseStudio();
-    });
 
     mediaBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -6987,7 +6698,7 @@ function createImgBatchUI(node) {
     };
     const onThumbnailDeleteKey = (e) => {
         if (e.key !== "Delete" || e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-        if (!thumbnailKeyboardActive || maskEnabled || cropEnabled || poseStudio?._fullscreenHost) return;
+        if (!thumbnailKeyboardActive || maskEnabled || cropEnabled) return;
         const target = document.activeElement;
         if (target?.matches?.("input, textarea, select") || target?.isContentEditable) return;
         if (!selectedIndexes.length && !e.repeat) return;
@@ -7003,16 +6714,6 @@ function createImgBatchUI(node) {
 
     clearBtn.onclick = (e) => {
         e.stopPropagation();
-        poseStudio?.dispose();
-        poseStudio?.container?.remove();
-        poseStudio = null;
-        poseStudioReplaceImageName = null;
-        poseStudioSourceImageName = null;
-        if (node.properties) {
-            delete node.properties.xzg_pose_studio;
-            delete node.properties.xzg_pose_capture_states;
-            delete node.properties.xzg_pose_backend_session_id;
-        }
         setNameList(node, []);
         setIndex(node, 0);
     };
@@ -7174,10 +6875,6 @@ function createImgBatchUI(node) {
         if (flipRestartTimer) clearTimeout(flipRestartTimer);
         window.removeEventListener("pointerup", onGridFlipPointerUp, true);
         window.removeEventListener("pointercancel", onGridFlipPointerUp, true);
-        poseStudioRemoved = true;
-        poseStudio?.dispose();
-        poseStudio?.container?.remove();
-        poseStudio = null;
         window.removeEventListener("pointerdown", onThumbnailPointerDown, true);
         window.removeEventListener("keydown", onThumbnailDeleteKey, true);
         _editWorkspaceInitialZoomPending = false;
@@ -7717,14 +7414,6 @@ app.registerExtension({
                     }
                 }
                 const r = origOnConfigure?.call(this, data);
-                if (data?.properties?.xzg_pose_capture_states) {
-                    this.properties ||= {};
-                    this.properties.xzg_pose_capture_states = data.properties.xzg_pose_capture_states;
-                }
-                if (data?.properties?.xzg_pose_backend_session_id) {
-                    this.properties ||= {};
-                    this.properties.xzg_pose_backend_session_id = data.properties.xzg_pose_backend_session_id;
-                }
                 // configure 调用会从 data.outputs 恢复，刚好调用完覆盖
                 _forceCorrectOutputs(this);
                 const listWidget = getImageListWidget(this);
@@ -7921,12 +7610,6 @@ app.registerExtension({
                     data.properties.xzg_image_list = listWidget.value || "";
                 } else {
                     delete data.properties.xzg_image_list;
-                }
-                if (this.properties?.xzg_pose_capture_states && typeof this.properties.xzg_pose_capture_states === "object") {
-                    data.properties.xzg_pose_capture_states = this.properties.xzg_pose_capture_states;
-                }
-                if (this.properties?.xzg_pose_backend_session_id) {
-                    data.properties.xzg_pose_backend_session_id = this.properties.xzg_pose_backend_session_id;
                 }
                 // upload_mode
                 const umWidget = getUploadModeWidget(this);

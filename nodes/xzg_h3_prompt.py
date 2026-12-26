@@ -69,7 +69,8 @@ def _xzg_image_tensor_to_data_uri(image_input, max_side=1024):
     return data_uris
 
 
-def _xzg_collect_video_frames(frames, fps=24.0, front_fill=0, back_fill=0):
+def _xzg_collect_video_frames(frames, fps=24.0, front_fill=0, back_fill=0,
+                              *, label="<Video 1>", max_samples=17, min_samples=1):
     """Keep temporal coverage and add visual-change frames, up to 17 samples."""
     if frames.ndim != 4 or frames.shape[0] == 0:
         raise ValueError("视频帧输入需要非空 IMAGE 批次 / Expected a non-empty video frame batch.")
@@ -84,7 +85,7 @@ def _xzg_collect_video_frames(frames, fps=24.0, front_fill=0, back_fill=0):
     duration = source_count / fps
     base_samples = next((n for limit, n in ((1, 3), (3, 5), (6, 9), (12, 13))
                          if duration <= limit), 17)
-    base_samples = min(source_count, base_samples)
+    base_samples = min(source_count, max_samples, max(min_samples, base_samples))
     indices = {front_fill + round(i * (source_count - 1) / (base_samples - 1))
                for i in range(base_samples)} if base_samples > 1 else {front_fill}
     # Probe at most 129 tiny thumbnails, without encoding them for the LLM.
@@ -109,7 +110,7 @@ def _xzg_collect_video_frames(frames, fps=24.0, front_fill=0, back_fill=0):
     dense = (max((score for score, _, _ in changes), default=0.0) >= 0.08
              or sum(score for score, _, _ in changes) / max(1, len(changes)) >= 0.025)
     if dense:
-        target = min(source_count, 17, max(9, base_samples + 4))
+        target = min(source_count, max_samples, max(9, base_samples + 4))
         if base_samples == 17:
             # Reserve four slots for changes even in long clips at the sample cap.
             indices = {front_fill + round(i * (source_count - 1) / 12) for i in range(13)}
@@ -133,9 +134,9 @@ def _xzg_collect_video_frames(frames, fps=24.0, front_fill=0, back_fill=0):
         uris = _xzg_image_tensor_to_data_uri(frames[index:index + 1])
         if not uris:
             raise RuntimeError("无法转换视频帧，请检查 torch 和 Pillow / Cannot encode video frames.")
-        collected.append((f"<Video 1>, frame {index}, time {index / fps:.3f}s", uris))
+        collected.append((f"{label}, frame {index}, time {index / fps:.3f}s", uris))
     description = (
-        f"[Reference Video] <Video 1>: {count} frames at {fps:g} FPS, duration {count / fps:.3f}s. "
+        f"[Reference Video] {label}: {count} frames at {fps:g} FPS, duration {count / fps:.3f}s. "
         f"{samples} frames follow in chronological order, with frame indices and timestamps: "
         "uniform temporal anchors plus visual-change samples when significant changes were detected. "
         f"Original content: {source_count} frames, duration {source_count / fps:.3f}s, "
@@ -1052,6 +1053,9 @@ class XiaozhuguangNinimaxH3Prompt:
                      else "Output the optimized prompt directly without any explanation.")
         return "\n".join(parts), collected_images, total_image_count
 
+    def _collect_expression_references(self, inputs):
+        return ()
+
     def _build_messages(self, system_prompt, user_message, collected_images, total_image_count):
         """构造 LLM messages（支持多模态图片）。"""
         if total_image_count > 0:
@@ -1262,6 +1266,11 @@ class XiaozhuguangNinimaxH3Prompt:
                 flush=True,
             )
 
+        for description, images, count in self._collect_expression_references(kwargs):
+            user_message += "\n\n" + description
+            collected_images.extend(images)
+            total_image_count += count
+
         # 构造 messages
         messages = self._build_messages(system_prompt, user_message, collected_images, total_image_count)
 
@@ -1404,3 +1413,40 @@ class XiaozhuguangNinimaxH3PromptNoSkill(XiaozhuguangNinimaxH3Prompt):
             {"default": _TARGET_MODEL_H3, "multiline": False, "tooltip": "提示词类型 / Prompt type"},
         )
         return inputs
+
+
+class XiaozhuguangNinimaxH3PromptMultiVideo(XiaozhuguangNinimaxH3Prompt):
+    """Analyze a source clip and one independent expression demonstration."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        inputs["optional"]["expression_frames_1"] = ("IMAGE", {
+            "tooltip": "独立表情示范视频的 IMAGE 帧批次，从首帧到末帧抽样，不使用原片的前后补帧设置。",
+        })
+        inputs["optional"]["expression_fps_1"] = ("FLOAT", {
+            "default": 24.0, "min": 0.01, "max": 1000.0, "forceInput": True,
+            "tooltip": "表情示范视频的实际帧率，未连接时按 24 FPS。",
+        })
+        return inputs
+
+    def _collect_expression_references(self, inputs):
+        frames = inputs.get("expression_frames_1")
+        if frames is None or len(frames) == 0:
+            return
+        description, images, count = _xzg_collect_video_frames(
+            frames, inputs.get("expression_fps_1", 24.0),
+            front_fill=0, back_fill=0,
+            label="<Expression Reference 1>", min_samples=7, max_samples=9,
+        )
+        instructions = (
+            "<Expression Reference 1> is an independent expression demonstration. "
+            "Its sampled range covers the entire supplied clip, including the first "
+            "and last frames. Source clip padding does not apply here. Extract only "
+            "the requested visible facial changes, their order and relative pacing. "
+            "Preserve identity from the supplied picture and motion, framing and "
+            "duration from the source clip when present. In the final prompt describe "
+            "the actions directly. Use an H3 <Video N> tag only when the user explicitly "
+            "maps the demonstration to an H3 port."
+        )
+        yield instructions + "\n" + description, images, count
