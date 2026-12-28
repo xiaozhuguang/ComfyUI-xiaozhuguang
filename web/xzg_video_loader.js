@@ -387,6 +387,21 @@ function _xzgFpsComboMouse(event, [x, y], node) {
     return true;
 }
 
+const inputVideoHistoryKey = 'xzg.video-loader.input-history';
+let inputVideoHistory = [];
+try {
+    const saved = JSON.parse(localStorage.getItem(inputVideoHistoryKey));
+    if (Array.isArray(saved)) inputVideoHistory = saved;
+} catch (_) {}
+
+export function rememberInputVideo(name) {
+    if (typeof name !== 'string' || /[\\/]/.test(name) || !isVideoFilename(name)) return;
+    inputVideoHistory = [name, ...inputVideoHistory.filter((entry) => entry !== name)];
+    try {
+        localStorage.setItem(inputVideoHistoryKey, JSON.stringify(inputVideoHistory));
+    } catch (_) {}
+}
+
 // 显示 combo 下拉列表（DOM 方式）
 function _xzgShowComboDropdown(widget, node, event) {
     // 移除已有的下拉
@@ -396,7 +411,13 @@ function _xzgShowComboDropdown(widget, node, event) {
     // 下拉打开期间阻止 LiteGraph 原生 prompt 弹出（避免 value 对话框与下拉同时出现）
     if (app.canvas) app.canvas._xzgBlockPrompt = true;
 
-    const values = widget.options?.values || ["0", "16", "24", "25", "30", "60"];
+    const showVideoThumbnails = widget.name === '视频';
+    let values = widget.options?.values || ["0", "16", "24", "25", "30", "60"];
+    if (showVideoThumbnails) {
+        const rank = new Map(inputVideoHistory.map((name, index) => [name, index]));
+        values = [...values].sort((a, b) =>
+            (rank.get(a) ?? rank.size) - (rank.get(b) ?? rank.size));
+    }
     const canvasRect = app.canvas?.canvas?.getBoundingClientRect?.();
     if (!canvasRect) return;
 
@@ -435,6 +456,20 @@ function _xzgShowComboDropdown(widget, node, event) {
         background: #2a2a2a; border: 1px solid #555; border-radius: 6px;
         padding: 4px 0; box-shadow: 0 4px 16px rgba(0,0,0,0.5);
     `;
+    if (showVideoThumbnails) {
+        const maxWidth = Math.min(420, window.innerWidth - 8);
+        const maxHeight = Math.min(440, window.innerHeight - 8);
+        Object.assign(dropdown.style, {
+            left: `${Math.max(4, Math.min(wx - 60, window.innerWidth - maxWidth - 4))}px`,
+            top: `${Math.max(4, Math.min(wy + 4, window.innerHeight - maxHeight - 4))}px`,
+            width: `${maxWidth}px`,
+            maxHeight: `${maxHeight}px`,
+            boxSizing: 'border-box',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+        });
+        dropdown.addEventListener('wheel', (e) => e.stopPropagation());
+    }
 
     const createdItems = [];
     values.forEach(v => {
@@ -446,14 +481,29 @@ function _xzgShowComboDropdown(widget, node, event) {
         // 使用 dataset 缓存原始正确值，防止被外部 MutationObserver 篡改
         item.dataset.xzgRawValue = String(v);
         item.dataset.xzgDisplay = displayText;
-        item.textContent = displayText;
-        createdItems.push({ el: item, expected: displayText, raw: String(v) });
+        const label = document.createElement('span');
+        label.textContent = displayText;
+        createdItems.push({ el: label, expected: displayText });
         const selected = String(v) === String(widget.value);
         item.style.cssText = `
             padding: 4px 16px; cursor: pointer; font-size: 13px;
             color: ${selected ? '#FFD700' : '#ccc'};
             background: ${selected ? '#333' : 'transparent'};
         `;
+        if (showVideoThumbnails) {
+            item.style.cssText += 'display:flex;align-items:center;gap:10px;overflow-wrap:anywhere;';
+            if (isVideoFilename(v)) {
+                const thumb = document.createElement('img');
+                thumb.alt = '';
+                thumb.loading = 'lazy';
+                thumb.decoding = 'async';
+                thumb.style.cssText = 'width:72px;height:42px;flex:none;object-fit:contain;background:#171717;border-radius:4px;';
+                thumb.addEventListener('error', () => { thumb.style.visibility = 'hidden'; }, { once: true });
+                thumb.src = api.apiURL(`/xzg/video-loader/input-thumb?name=${encodeURIComponent(v)}`);
+                item.appendChild(thumb);
+            }
+        }
+        item.appendChild(label);
         item.onmouseenter = () => { item.style.background = '#444'; };
         item.onmouseleave = () => { item.style.background = selected ? '#333' : 'transparent'; };
         // 阻止 pointerdown 冒泡，防止关闭外部时误关
@@ -462,6 +512,7 @@ function _xzgShowComboDropdown(widget, node, event) {
             e.stopPropagation();
             widget.value = v;
             if (widget.callback) widget.callback(v);
+            if (showVideoThumbnails) rememberInputVideo(v);
             node.setDirtyCanvas?.(true, true);
             _closeDropdown();
         };
@@ -1392,6 +1443,7 @@ async function refreshVideoCombo(videoWidget, selectName) {
             videoWidget.options.values = list;
             if (selectName && list.includes(selectName)) {
                 videoWidget.value = selectName;
+                rememberInputVideo(selectName);
             } else if (list.length > 0) {
                 videoWidget.value = list[list.length - 1];
             }

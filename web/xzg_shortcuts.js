@@ -11,6 +11,8 @@ import { app } from "../../scripts/app.js";
  */
 
 const SHORTCUTS_API = "/xzg/shortcuts";
+const BROWSER_CTRL_KEYS = new Set(["d", "o", "p", "r", "s", "u"]);
+const BROWSER_CTRL_SHIFT_KEYS = new Set(["d", "r"]);
 const FIT_GROUP_ACTION = "fit_group_to_nodes";
 const DEFAULT_FIT_GROUP_SHORTCUT = { action: FIT_GROUP_ACTION, key: "R", ctrl: true, label: "Ctrl+R" };
 const MASK_TRACKING_ACTION = "start_mask_tracking";
@@ -378,6 +380,16 @@ async function saveShortcuts(list) {
 
 /** 全局 keydown 监听（capture 阶段，优先于输入框判断） */
 function onKeyDown(e) {
+    // 只判断此前的监听器是否已处理，避免下面的浏览器拦截误伤 Ctrl+R。
+    const previouslyPrevented = e.defaultPrevented;
+    // 只取消浏览器默认动作，事件继续交给 ComfyUI 的快捷键处理。
+    if (!e.altKey && !e.metaKey) {
+        const key = e.key?.toLowerCase();
+        const browserKeys = e.shiftKey ? BROWSER_CTRL_SHIFT_KEYS : BROWSER_CTRL_KEYS;
+        if (e.ctrlKey && browserKeys.has(key)) {
+            e.preventDefault();
+        }
+    }
     if (!shortcuts.length) return;
     if ((e.code === "Space" || e.key === " ") && document.querySelector("[data-xzg-video-preview]")) return;
     // 快剪打开时，裸 Z 归预览重置；不能抢先中断并截断编辑器的键盘事件。
@@ -409,7 +421,7 @@ function onKeyDown(e) {
     for (const s of shortcuts) {
         if (!matchShortcut(e, s)) continue;
         if (Object.hasOwn(MASK_SHORTCUT_METHODS, s.action)) {
-            if (inField || e.defaultPrevented || editor && !editor._destroyed) continue;
+            if (inField || previouslyPrevented || editor && !editor._destroyed) continue;
             if (s.action === MASK_FULLSCREEN_ACTION && document.querySelector("[data-xzg-mask-tracking-workspace], dialog[open]")) continue;
             const method = MASK_SHORTCUT_METHODS[s.action];
             const graph = app.canvas?.graph ?? app.graph;
@@ -424,7 +436,7 @@ function onKeyDown(e) {
         const handler = ACTION_HANDLERS[s.action];
         if (!handler) continue;
         if (s.action === FIT_GROUP_ACTION) {
-            if (inField || e.defaultPrevented || (editor && !editor._destroyed) || !handler(e)) continue;
+            if (inField || previouslyPrevented || (editor && !editor._destroyed) || !handler(e)) continue;
             e.preventDefault();
             e.stopImmediatePropagation();
             return;
@@ -688,8 +700,8 @@ function startSettingsObserver() {
 async function init() {
     if (initialized) return;
     initialized = true;
-    await loadShortcuts();
     window.addEventListener("keydown", onKeyDown, true);
+    await loadShortcuts();
     startSettingsObserver();
     console.log(`[小珠光快捷键] 已加载 ${shortcuts.length} 条自定义快捷键`);
 }

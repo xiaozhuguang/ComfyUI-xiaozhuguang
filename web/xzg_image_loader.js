@@ -794,20 +794,38 @@ function createImgBatchUI(node) {
             const { width: originalWidth, height: originalHeight } = getCroppedImageSize(image.naturalWidth, image.naturalHeight, crop);
             let axis = "width";
             const dialog = document.createElement("dialog");
-            dialog.style.cssText = "background:var(--comfy-menu-bg,#222);color:var(--input-text,#eee);padding:24px;border:1px solid #666;border-radius:10px;";
+            dialog.className = "xzg-resolution-dialog";
+            dialog.style.cssText = "position:fixed;inset:0;margin:auto;box-sizing:border-box;width:400px;max-width:90vw;height:fit-content;max-height:90vh;overflow:auto;background:var(--comfy-menu-bg,#222);color:var(--input-text,#eee);padding:20px 24px;border:1px solid var(--border-color,#555);border-radius:8px;font-size:13px;line-height:1.5;";
             const title = document.createElement("h3");
             title.textContent = xzgT("修改分辨率（保持纵横比）", "Resize Image (Keep Aspect Ratio)");
+            title.style.cssText = "font-size:15px;font-weight:600;margin:0 0 6px;";
+            dialog.setAttribute("aria-label", title.textContent);
             dialog.appendChild(title);
             const info = document.createElement("p");
             info.textContent = `${originalWidth} × ${originalHeight} · ${xzgT("另存新图片到 input，保留源文件", "Save a new image to input; keep source file")}`;
+            info.style.cssText = "margin:0 0 16px;opacity:.8;font-size:12px;";
             dialog.appendChild(info);
             const spinnerStyle = document.createElement("style");
-            spinnerStyle.textContent = `.xzg-resolution-input { appearance: textfield; -moz-appearance: textfield; }
+            spinnerStyle.textContent = `
+                .xzg-resolution-dialog::backdrop { background:rgba(0,0,0,.5); }
+                .xzg-resolution-dialog label { display:grid;grid-template-columns:38% 1fr;gap:10px;align-items:center;margin-top:12px; }
+                .xzg-resolution-dialog :is(input,select,button) {
+                    background:var(--comfy-input-bg,#333);color:var(--input-text,#eee);
+                    border:1px solid var(--border-color,#555);border-radius:4px;
+                    padding:6px 10px;font:inherit;box-sizing:border-box;
+                }
+                .xzg-resolution-dialog :is(input,select) { width:100%;min-width:0;height:32px; }
+                .xzg-resolution-dialog :is(input,select):focus { outline:1px solid #FFD700; }
+                .xzg-resolution-dialog :is(button,select) { cursor:pointer; }
+                .xzg-resolution-dialog button { padding:6px 16px;font-size:12px; }
+                .xzg-resolution-dialog button.xzg-ok-btn { background:#FFD700;color:#333;border-color:transparent; }
+                .xzg-resolution-dialog button:enabled:hover { filter:brightness(1.12); }
+                .xzg-resolution-dialog button:disabled { opacity:.6;cursor:wait; }
+                .xzg-resolution-input { appearance: textfield; -moz-appearance: textfield; }
                 .xzg-resolution-input::-webkit-inner-spin-button,
                 .xzg-resolution-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }`;
             dialog.appendChild(spinnerStyle);
             const multipleRow = document.createElement("label");
-            multipleRow.style.cssText = "display:flex;gap:12px;align-items:center;margin:12px 0;";
             multipleRow.append(document.createTextNode(xzgT("尺寸倍数", "Dimension Multiple")));
             const multipleSelect = document.createElement("select");
             for (const value of [1, 8, 16, 32]) {
@@ -819,13 +837,12 @@ function createImgBatchUI(node) {
             multipleRow.append(multipleSelect);
             dialog.append(multipleRow);
             const hint = document.createElement("div");
-            hint.style.cssText = "font-size:12px;opacity:.7;max-width:340px;";
+            hint.style.cssText = "font-size:12px;opacity:.7;margin-top:5px;";
             hint.textContent = xzgT("按倍数就近取整，宽高比可能略有变化", "Round dimensions to the nearest multiple; aspect ratio may vary slightly");
             dialog.append(hint);
             const inputs = {};
             for (const [key, label] of [["width", xzgT("宽度", "Width")], ["height", xzgT("高度", "Height")]]) {
                 const row = document.createElement("label");
-                row.style.cssText = "display:flex;gap:12px;align-items:center;margin:12px 0;";
                 row.append(document.createTextNode(label));
                 const input = document.createElement("input");
                 input.type = "number";
@@ -887,16 +904,19 @@ function createImgBatchUI(node) {
                     buttons.forEach(button => { button.disabled = false; });
                 }
             }
-            for (const [label, action] of [
-                [xzgT("保存到 input 并使用", "Save to input and Use"), () => commit()],
-                [xzgT("取消", "Cancel"), () => dialog.close()],
+            const actions = document.createElement("div");
+            actions.style.cssText = "display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end;margin-top:20px;";
+            for (const [label, action, className] of [
+                [xzgT("取消", "Cancel"), () => dialog.close(), "xzg-cancel-btn"],
+                [xzgT("保存到 input 并使用", "Save to input and Use"), commit, "xzg-ok-btn"],
             ]) {
                 const button = document.createElement("button");
                 button.textContent = label;
-                button.style.marginRight = "10px";
+                button.className = className;
                 button.addEventListener("click", action);
-                dialog.append(button);
+                actions.append(button);
             }
+            dialog.append(actions);
             dialog.addEventListener("close", () => dialog.remove(), { once: true });
             document.body.append(dialog);
             dialog.showModal();
@@ -1192,6 +1212,7 @@ function createImgBatchUI(node) {
                 _cropPending = null;
                 _cropSelStart = _cropSelCur = null;
                 _renderMaskOverlay();
+                _updateSingleResLabel();
             });
             contextMenu.appendChild(selItem);
         }
@@ -1342,7 +1363,7 @@ function createImgBatchUI(node) {
     let _currentImageTransform = _defaultImageTransform();
     const _normalizeImageTransform = (value) => {
         const t = { ..._defaultImageTransform(), ...(value && typeof value === "object" ? value : {}) };
-        return { flip_x: !!t.flip_x, flip_y: !!t.flip_y };
+        return { flip_x: !!t.flip_x, flip_y: !!t.flip_y, output: t.output };
     };
 
     function _normalizeCropPaddingColor(value) {
@@ -2281,8 +2302,12 @@ function createImgBatchUI(node) {
     cropSizeRow.style.cssText = "display:none;flex:0 0 auto;align-items:center;gap:7px;padding-left:8px;border-left:1px solid rgba(255,255,255,.22);box-sizing:border-box;white-space:nowrap;";
     const cropSizeInputs = {};
     let cropSizeAxis = "width";
-    let lastSizedCrop = null;
-    let lastSizeRatio = null;
+    function currentOutputSize() {
+        if (_cropPending?.output) return _cropPending.output;
+        if (_cropPending && (_cropPending.w !== (cropRect?.w ?? _maskImgNaturalW) ||
+            _cropPending.h !== (cropRect?.h ?? _maskImgNaturalH))) return null;
+        return _currentImageTransform.output;
+    }
     for (const [key, caption] of [["width", xzgT("宽度", "Width")], ["height", xzgT("高度", "Height")]]) {
         const label = document.createElement("label");
         label.style.cssText = "display:flex;align-items:center;gap:4px;font-size:14px;white-space:nowrap;";
@@ -2299,18 +2324,18 @@ function createImgBatchUI(node) {
         cropSizeInputs[key] = input;
         input.addEventListener("input", () => {
             cropSizeAxis = key;
-            createCropFromSize({ normalize: false, silent: true });
+            updateCropOutputSize({ normalize: false, silent: true });
         });
         input.addEventListener("change", () => {
             cropSizeAxis = key;
-            createCropFromSize({ silent: true });
+            updateCropOutputSize({ silent: true });
         });
         input.addEventListener("keydown", event => {
             event.stopPropagation();
             if (event.key === "Enter") {
                 event.preventDefault();
                 cropSizeAxis = key;
-                createCropFromSize();
+                updateCropOutputSize();
             }
         });
     }
@@ -2328,14 +2353,13 @@ function createImgBatchUI(node) {
         const previewWidth = _maskImgNaturalW || singleImgEl.naturalWidth;
         return _singleOrigW > 0 && previewWidth > 0 ? _singleOrigW / previewWidth : 1;
     }
-    function createCropFromSize({ normalize = true, silent = false } = {}) {
+    function updateCropOutputSize({ normalize = true, silent = false } = {}) {
         if (!cropEnabled) return;
         const box = _cropPending || cropRect;
         const imageWidth = _maskImgNaturalW || singleImgEl.naturalWidth;
         const imageHeight = _maskImgNaturalH || singleImgEl.naturalHeight;
         if (!imageWidth || !imageHeight) return;
-        const ratio = _cropAspect ?? (box && box === lastSizedCrop ? lastSizeRatio :
-            box ? box.w / box.h : (_singleOrigW || imageWidth) / (_singleOrigH || imageHeight));
+        const ratio = box ? box.w / box.h : (_singleOrigW || imageWidth) / (_singleOrigH || imageHeight);
         const value = Number(cropSizeInputs[cropSizeAxis].value);
         const multiple = Number(cropMultipleSelect.value);
         const snap = dimension => Math.max(multiple, Math.floor(dimension / multiple + 0.5) * multiple);
@@ -2352,31 +2376,29 @@ function createImgBatchUI(node) {
             if (!silent) xzgAlert(xzgT("裁剪尺寸过大", "Crop dimensions are too large"));
             return;
         }
-        const scale = cropOriginalScale();
-        const cx = box ? box.x + box.w / 2 : imageWidth / 2;
-        const cy = box ? box.y + box.h / 2 : imageHeight / 2;
-        const w = targetWidth / scale, h = targetHeight / scale;
-        // 小数预览坐标保留原图像素精度，避免大图预览压缩导致尺寸偏差。
-        const pending = { x: Math.round((cx - w / 2) * scale) / scale, y: Math.round((cy - h / 2) * scale) / scale, w, h };
-        _clearCropBox();
-        _cropPending = pending;
-        lastSizedCrop = pending;
-        lastSizeRatio = ratio;
+        const output = { width: targetWidth, height: targetHeight };
+        if (_cropPending) _cropPending.output = output;
+        else if (normalize) {
+            _currentImageTransform.output = output;
+            commitImageTransform();
+        }
         if (normalize || !editingWidth) cropSizeInputs.width.value = targetWidth;
         if (normalize || editingWidth) cropSizeInputs.height.value = targetHeight;
-        _lastCropPreviewKey = null;
-        _refreshCropPreview();
-        _renderTransformPreview();
-        _renderMaskOverlay();
         _updateSingleResLabel();
     }
     cropMultipleSelect.addEventListener("change", () => {
-        if (cropSizeInputs.width.value && cropSizeInputs.height.value) createCropFromSize();
+        if (cropSizeInputs.width.value && cropSizeInputs.height.value) updateCropOutputSize();
     });
     function syncCropSizeInputs() {
         if (!cropEnabled || cropSizeRow.contains(document.activeElement)) return;
         const box = _cropPending || cropRect;
         const scale = cropOriginalScale();
+        const size = currentOutputSize();
+        if (size) {
+            cropSizeInputs.width.value = size.width;
+            cropSizeInputs.height.value = size.height;
+            return;
+        }
         const width = box ? Math.round(box.w * scale) : (_singleOrigW || _maskImgNaturalW);
         const height = box ? Math.round(box.h * scale) : (_singleOrigH || _maskImgNaturalH);
         if (width > 0) cropSizeInputs.width.value = width;
@@ -3049,7 +3071,9 @@ function createImgBatchUI(node) {
             if (sp && _cropMoveStart && _cropMoveBase) {
                 let nx = _cropMoveBase.x + (sp.x - _cropMoveStart.x);
                 let ny = _cropMoveBase.y + (sp.y - _cropMoveStart.y);
+                const output = _cropPending?.output;
                 _cropPending = _snapCropBoxToImage({ x: nx, y: ny, w: _cropMoveBase.w, h: _cropMoveBase.h });
+                if (output) _cropPending.output = output;
             }
             _renderMaskOverlay();
             return;
@@ -3392,7 +3416,22 @@ function createImgBatchUI(node) {
     // 应用裁剪：把待应用选区正式写到 cropRect 并持久化，视窗立即切换为裁剪结果
     function _applyCrop() {
         if (!_cropPending) return;
-        cropRect = _cropPending;
+        const output = currentOutputSize();
+        const name = singleImgEl.dataset.currentName || singleImgEl.dataset.previewKey;
+        if (output || _currentImageTransform.output) {
+            _currentImageTransform.output = output || undefined;
+            if (name) _imageTransformByName[name] = { ..._currentImageTransform };
+        }
+        const current = cropRect ?? { x: 0, y: 0, w: singleImgEl.naturalWidth, h: singleImgEl.naturalHeight };
+        if (["x", "y", "w", "h"].every(key => _cropPending[key] === current[key])) {
+            _cropPending = null;
+            _commitCropToWidget();
+            _renderMaskOverlay();
+            _updateSingleResLabel();
+            return;
+        }
+        const { x, y, w, h } = _cropPending;
+        cropRect = { x, y, w, h };
         _cropPending = null;
         _commitCropToWidget();
         // 裁剪优先于遮罩：画面一旦被裁剪，旧遮罩立即作废（坐标系已变），
@@ -3407,7 +3446,7 @@ function createImgBatchUI(node) {
     function _applyChangedCrop() {
         if (!_cropPending) return;
         const current = cropRect ?? { x: 0, y: 0, w: singleImgEl.naturalWidth, h: singleImgEl.naturalHeight };
-        if (["x", "y", "w", "h"].some(key => _cropPending[key] !== current[key])) {
+        if (_cropPending.output || ["x", "y", "w", "h"].some(key => _cropPending[key] !== current[key])) {
             _applyCrop();
         }
     }
@@ -3546,6 +3585,7 @@ function createImgBatchUI(node) {
         _cropSelStart = _cropSelCur = null;
         _renderTransformPreview();
         _renderMaskOverlay(); // 只刷新选框显示
+        _updateSingleResLabel();
     });
 
     const _cropEscapeHandler = (e) => {
@@ -3695,6 +3735,10 @@ function createImgBatchUI(node) {
     const singleImgEl = document.createElement("img");
     singleImgEl.style.cssText = "width:100%;height:100%;object-fit:contain;display:block;position:relative;z-index:1;";
     singleImgEl.draggable = false;
+    node._xzgClipboardImagePreview = index => {
+        if (grid.style.display !== "none") return grid.querySelector(`[data-xzg-index="${index}"]`);
+        return getIndex(node) === index ? singleImgEl : null;
+    };
 
     function _isSinglePreviewReady() {
         return singleImgEl.complete && singleImgEl.naturalWidth > 0 &&
@@ -3738,6 +3782,12 @@ function createImgBatchUI(node) {
     function _updateSingleResLabel() {
         syncCropSizeInputs();
         _updateSingleCropBadge();
+        const output = currentOutputSize();
+        if (output) {
+            singleResLabel.textContent = `${output.width} × ${output.height}`;
+            singleResLabel.style.display = "flex";
+            return;
+        }
         // 与修改分辨率及后端输出统一使用最长边3840的裁剪坐标换算。
         if (cropRect) {
             const { width: w, height: h } = getCroppedImageSize(_singleOrigW, _singleOrigH,
@@ -6083,7 +6133,7 @@ function createImgBatchUI(node) {
                 "position:absolute;left:50%;transform:translateX(-50%);bottom:2px;max-width:calc(100% - 4px);font-size:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:1;line-height:1.2;text-align:center;color:#fff;background:rgba(0,0,0,0.75);text-shadow:0 1px 2px #000;border-radius:2px;padding:1px 4px;z-index:1;";
             _xzgFetchOriginalSize(name).then((info) => {
                 if (!info || !label.isConnected) return;
-                const size = getCroppedImageSize(info.width, info.height, _cropByImage[name]);
+                const size = _imageTransformByName[name]?.output || getCroppedImageSize(info.width, info.height, _cropByImage[name]);
                 label.textContent = `${size.width}×${size.height}`;
             });
 

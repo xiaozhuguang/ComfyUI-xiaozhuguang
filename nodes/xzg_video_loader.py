@@ -783,7 +783,7 @@ class XiaozhuguangVideoLoader:
             pass
         return {
             "required": {
-                "视频": (sorted(files),),
+                "视频": (sorted(files), {}),
                 "强制帧率": ("FLOAT", {"default": 0, "min": 0, "max": 240, "step": 0.001}),
                 "视频比例": (["自定义比例", "原始比例", "竖屏9:16", "竖屏3:4", "横屏16:9", "横屏4:3", "等比1:1"], {"default": "自定义比例"}),
                 "比例模式": (["裁剪(crop)", "拉伸(fill)", "留边(letterbox)"], {"default": "裁剪(crop)"}),

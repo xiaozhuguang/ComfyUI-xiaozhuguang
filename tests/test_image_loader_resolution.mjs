@@ -8,29 +8,33 @@ const helper = source.slice(source.indexOf('function getCroppedImageSize('), sou
 const label = source.slice(source.indexOf('    function _updateSingleResLabel()'), source.indexOf('    singleImgEl.onerror'));
 
 test('fullscreen crop dimensions stay linked without accumulating rounding drift', () => {
-    const start = source.indexOf('    function createCropFromSize(');
+    const start = source.indexOf('    function updateCropOutputSize(');
     const end = source.indexOf('    cropMultipleSelect.addEventListener', start);
     const context = vm.createContext({
-        cropEnabled: true, _cropAspect: null, _cropPending: null, cropRect: null,
+        cropEnabled: true, _cropAspect: null, _cropPending: { x: 12, y: 30, w: 800, h: 450 }, cropRect: null,
         _singleOrigW: 1600, _singleOrigH: 900, _maskImgNaturalW: 1600, _maskImgNaturalH: 900,
-        cropSizeAxis: 'width', lastSizedCrop: null, lastSizeRatio: null,
+        cropSizeAxis: 'width',
         cropSizeInputs: { width: { value: '6' }, height: { value: '900' } },
         cropMultipleSelect: { value: '1' },
         cropOriginalScale: () => 1,
         _clearCropBox() {}, _refreshCropPreview() {}, _renderTransformPreview() {},
         _renderMaskOverlay() {}, _updateSingleResLabel() {},
     });
-    vm.runInContext(source.slice(start, end) + 'createCropFromSize({ normalize: false });', context);
+    vm.runInContext(source.slice(start, end) + 'updateCropOutputSize({ normalize: false });', context);
     assert.equal(context.cropSizeInputs.height.value, 3);
     context.cropSizeInputs.width.value = '640';
-    vm.runInContext('createCropFromSize();', context);
+    vm.runInContext('updateCropOutputSize();', context);
     assert.equal(context.cropSizeInputs.height.value, 360);
 
+    const { x, y, w, h, output } = context._cropPending;
+    assert.deepEqual([x, y, w, h], [12, 30, 800, 450]);
+    assert.deepEqual([output.width, output.height], [640, 360]);
+    context._cropPending = { x: 12, y: 30, w: 300, h: 400 };
     context._cropAspect = 3 / 4;
     context.cropSizeAxis = 'height';
     context.cropSizeInputs.height.value = '399';
     context.cropMultipleSelect.value = '16';
-    vm.runInContext('createCropFromSize();', context);
+    vm.runInContext('updateCropOutputSize();', context);
     assert.equal(context.cropSizeInputs.width.value, 304);
     assert.equal(context.cropSizeInputs.height.value, 400);
     assert.equal(context._cropAspect, 3 / 4);
@@ -38,7 +42,7 @@ test('fullscreen crop dimensions stay linked without accumulating rounding drift
 
 test('applied crop immediately updates the single image resolution label', () => {
     const context = vm.createContext({
-        syncCropSizeInputs() {}, _updateSingleCropBadge() {},
+        currentOutputSize: () => null, syncCropSizeInputs() {}, _updateSingleCropBadge() {},
         cropRect: { x: 10, y: 20, w: 640, h: 360 },
         _singleOrigW: 7680, _singleOrigH: 4320,
         singleResLabel: { style: {} },

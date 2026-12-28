@@ -9,14 +9,18 @@ export async function xzgCopyFiles(filenames, kind, button, absToken = "") {
         filenames.length && filenames.every(Boolean));
 }
 
-export async function xzgCopyMediaGroups(groups, button) {
-    return copyClipboardRequest({ groups }, button, groups.length > 0);
+export async function xzgCopyMediaGroups(groups, button, notify) {
+    return copyClipboardRequest({ groups }, button, groups.length > 0, notify);
 }
 
-async function copyClipboardRequest(payload, button, hasMedia) {
+function showCopyToast(message) {
+    app.extensionManager?.toast?.add(message);
+}
+
+async function copyClipboardRequest(payload, button, hasMedia, notify = showCopyToast) {
     if (copying) return;
     if (!hasMedia) {
-        app.extensionManager?.toast?.add({ severity: "warn", summary: xzgT("请先选择素材", "Select media first"), life: 2000 });
+        notify({ severity: "warn", summary: xzgT("请先选择素材", "Select media first"), life: 2000 });
         return;
     }
     copying = true;
@@ -33,10 +37,10 @@ async function copyClipboardRequest(payload, button, hasMedia) {
                 ? xzgT("请重启 ComfyUI 以启用文件复制", "Restart ComfyUI to enable file copying")
                 : result.error || `HTTP ${response.status}`);
         }
-        app.extensionManager?.toast?.add({ severity: "info",
+        notify({ severity: "info",
             summary: xzgT("原文件已复制到剪贴板，请在目标应用按 Ctrl+V", "Original files copied; press Ctrl+V in the target app"), life: 2000 });
     } catch (error) {
-        app.extensionManager?.toast?.add({ severity: "error", summary: xzgT("复制到剪贴板失败", "Could not copy files"), detail: error.message, life: 5000 });
+        notify({ severity: "error", summary: xzgT("复制到剪贴板失败", "Could not copy files"), detail: error.message, life: 5000 });
     } finally {
         copying = false;
         if (button) button.disabled = false;

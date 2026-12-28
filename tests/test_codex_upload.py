@@ -77,6 +77,9 @@ class MediaFilesTest(unittest.TestCase):
                 bridge.add_codex_attachments(["原视频.mp4"], "doubao")
 
     def test_original_files_and_deduplication(self):
+        audio = self.input / "音频.wav"
+        audio.touch()
+        self.assertEqual(bridge.resolve_media_files(["音频.wav [input]"], "audio"), [str(audio)])
         paths = bridge.resolve_media_files(["子目录/测试 原图.png", "子目录/测试 原图.png [input]"], "image")
         self.assertEqual(paths, [str(self.input / "子目录" / "测试 原图.png")])
         self.assertEqual(bridge.resolve_media_files(["原视频.mp4"], "video"), [str(self.input / "原视频.mp4")])
@@ -180,6 +183,14 @@ class LocalOnlyTest(unittest.IsolatedAsyncioTestCase):
                         response = await handler(request)
                     self.assertEqual(response.status, 200)
                     upload.assert_called_once_with(["a.mp4"], target)
+
+    def test_saved_audio_token_checks_media_kind(self):
+        with patch.object(bridge, "_lookup_abs_token", return_value=str(ROOT / "saved.wav")), \
+                patch.object(Path, "is_file", return_value=True):
+            self.assertEqual(bridge._resolve_clipboard_group({"abs_token": "registered", "kind": "audio"}),
+                             [str((ROOT / "saved.wav").resolve())])
+            with self.assertRaises(ValueError):
+                bridge._resolve_clipboard_group({"abs_token": "registered", "kind": "video"})
 
     async def test_clipboard_saved_video_token_and_expired_token(self):
         request = types.SimpleNamespace(path="/xzg/clipboard/files",

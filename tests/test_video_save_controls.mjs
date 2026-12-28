@@ -19,6 +19,35 @@ function load(overrides = {}) {
     return { context, app, jobs, prompts, extension };
 }
 
+test('refresh restores video ownership even when completion precedes history', async () => {
+    const values = new Map();
+    const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+    const graph = {id: 'workflow-a'};
+    const listeners = {};
+    const api = {
+        queuePrompt: async () => ({prompt_id: 'job'}),
+        addEventListener(type, handler) { listeners[type] = handler; },
+        async fetchApi(path) {
+            assert.equal(path, '/history/job');
+            return {ok: true, json: async () => ({job: {outputs: {7: {videos: [{filename: 'new.mp4'}]}}}})};
+        },
+    };
+    const original = createVideoOutputCache(storage, storage);
+    original.restoreCopy(graph, 7, {filename: 'old.mp4'});
+    original.install(api, {graph});
+    await api.queuePrompt(0, {workflow: graph, output: {7: {class_type: 'XiaozhuguangVideoCombine'}}});
+    const refreshed = createVideoOutputCache(storage, storage);
+    const updates = [];
+    refreshed.install(api, {graph});
+    for (const id of [graph.id, 'workflow-b']) {
+        refreshed.subscribe({graph: {id}, id: 7}, output => updates.push([id, output.videos[0].filename]));
+    }
+    listeners.execution_success({detail: {prompt_id: 'job'}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(updates, [[graph.id, 'new.mp4']]);
+    assert.equal(refreshed.get(graph, 7).filename, 'new.mp4');
+});
+
 test('Godlike save nodes paste the copied video into a new node and can be copied again', async () => {
     const storage = new Map();
     const cache = createVideoOutputCache({ getItem: key => storage.get(key),

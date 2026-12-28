@@ -70,6 +70,25 @@ test("destroyed player cannot resume from delayed play callbacks", () => {
     assert.notEqual(player._isPlayingState, true);
 });
 
+test("opening video comparison pauses workflow previews before creating the window", () => {
+    const preview = fs.readFileSync(new URL("../web/xzg_video_sync_preview.js", import.meta.url), "utf8")
+        .replace(/^import\s[\s\S]*?;\r?\n/gm, "");
+    const calls = [];
+    const node = (id, isPlaying) => ({
+        _xzgVideoPlayer: { isPlaying, pause() { calls.push(id); } },
+    });
+    const graph = { _nodes: [node("playing", true), node("paused", false),
+        { subgraph: { _nodes: [node("nested", true)] } }] };
+    const ctx = vm.createContext({ app: { graph, registerExtension() {} }, window: {} });
+    vm.runInContext(preview, ctx);
+    ctx.isVideoCompareEnabled = () => true;
+    ctx._ensureStyle = () => { throw new Error("window setup"); };
+    assert.equal(ctx.openSyncPreview([]), false);
+    assert.deepEqual(calls, []);
+    assert.throws(() => ctx.openSyncPreview([{}, {}]), /window setup/);
+    assert.deepEqual(calls, ["playing", "nested"]);
+});
+
 test("closing comparison destroys every registered player immediately", () => {
     const preview = fs.readFileSync(new URL("../web/xzg_video_sync_preview.js", import.meta.url), "utf8")
         .replace(/^import\s[\s\S]*?;\r?\n/gm, "");

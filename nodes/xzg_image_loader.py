@@ -145,8 +145,8 @@ def _get_media_thumb_cache_dir():
     return _media_thumb_cache_dir
 
 
-def _clean_media_thumb_cache(max_age_days=30):
-    """定期清理超过指定天数未使用的媒体库缩略图缓存（默认保留最近 1 个月）。"""
+def _clean_media_thumb_cache(max_age_days=30, prefix="media_"):
+    """按写入时间清理指定类型的缩略图缓存。"""
     try:
         cache_dir = _get_media_thumb_cache_dir()
         if not os.path.isdir(cache_dir):
@@ -154,7 +154,7 @@ def _clean_media_thumb_cache(max_age_days=30):
         cutoff = time.time() - max_age_days * 86400
         with os.scandir(cache_dir) as entries:
             for entry in entries:
-                if not entry.name.startswith("media_"):
+                if not entry.name.startswith(prefix) or not entry.is_file(follow_symlinks=False):
                     continue
                 try:
                     st = entry.stat()
@@ -164,6 +164,21 @@ def _clean_media_thumb_cache(max_age_days=30):
                     pass
     except Exception:
         pass
+
+
+_INPUT_VIDEO_THUMB_PREFIX = "input_video_"
+_next_input_video_thumb_cleanup = 0
+
+
+def _clean_input_video_thumb_cache():
+    global _next_input_video_thumb_cleanup
+    now = time.monotonic()
+    if now >= _next_input_video_thumb_cleanup:
+        _next_input_video_thumb_cleanup = now + 86400
+        _clean_media_thumb_cache(7, _INPUT_VIDEO_THUMB_PREFIX)
+
+
+_clean_input_video_thumb_cache()
 
 
 def _clear_thumb_cache_on_startup():
@@ -607,6 +622,25 @@ async def xzg_media_library_thumb(request):
     if not name:
         return web.Response(status=400, text="invalid name")
     path = _media_resolve_path(_media_library_dir(), name)
+    return await _media_thumbnail(request, path, name, _media_kind.get(), "library")
+
+
+@routes.get("/xzg/video-loader/input-thumb")
+@xzg_safe_handler
+async def xzg_video_loader_input_thumb(request):
+    with _media_library_context("video"):
+        name = _media_safe_name(request.query.get("name"))
+        if not name:
+            return web.Response(status=400, text="invalid video name")
+        try:
+            path = _media_resolve_path(folder_paths.get_input_directory(), name)
+        except ValueError:
+            return web.Response(status=400, text="invalid video path")
+    _clean_input_video_thumb_cache()
+    return await _media_thumbnail(request, path, name, "video", "input")
+
+
+async def _media_thumbnail(request, path, name, kind, source):
     if not os.path.isfile(path):
         return web.Response(status=404, text="not found")
 
@@ -617,9 +651,12 @@ async def xzg_media_library_thumb(request):
     try:
         mtime = str(os.path.getmtime(path))
         fsize = str(os.path.getsize(path))
-        raw = "media_v2_{0}_{1}_{2}_{3}_{4}".format(_media_kind.get(), name, 192, mtime, fsize)
+        raw = f"media_v2_{kind}_{name}_192_{mtime}_{fsize}"
+        if source == "input":
+            raw = f"input_{path}_{raw}"
         etag = hashlib.md5(raw.encode("utf-8")).hexdigest()
-        cache_path = os.path.join(_get_media_thumb_cache_dir(), "media_" + etag)
+        prefix = _INPUT_VIDEO_THUMB_PREFIX if source == "input" else "media_"
+        cache_path = os.path.join(_get_media_thumb_cache_dir(), prefix + etag)
     except Exception:
         etag = None
         cache_path = None
@@ -639,10 +676,10 @@ async def xzg_media_library_thumb(request):
         except Exception:
             pass
 
-    if _media_kind.get() != "image":
+    if kind != "image":
         if not ffmpeg_path:
             return web.Response(status=503, text="FFmpeg is required for media thumbnails")
-        is_audio = _media_kind.get() == "audio"
+        is_audio = kind == "audio"
         args = [ffmpeg_path, "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
                 "-format_whitelist", MEDIA_AUDIO_FORMATS if is_audio else MEDIA_VIDEO_FORMATS, "-threads", "1"]
         if is_audio:
@@ -676,7 +713,8 @@ async def xzg_media_library_thumb(request):
             pass
 
     # 定期清理超过 1 个月的媒体库缩略图缓存（生成新缩略图时顺手执行，低频不卡顿）
-    _clean_media_thumb_cache(30)
+    if source == "library":
+        _clean_media_thumb_cache()
 
     headers = {"Cache-Control": "no-cache"}
     if etag:
@@ -1603,7 +1641,7 @@ def _parse_crop_padding_color(crop_str):
 
 
 def _parse_image_transform(crop_str, image_name):
-    """Read per-image flip values stored with crop data."""
+    """Read per-image flips and output dimensions stored with crop data."""
     default = {"flip_x": False, "flip_y": False}
     try:
         value = json.loads(str(crop_str or ""))
@@ -1621,7 +1659,14 @@ def _parse_image_transform(crop_str, image_name):
                     break
         if not isinstance(item, dict):
             return default
+        output = item.get("output")
+        if isinstance(output, dict):
+            width, height = output.get("width"), output.get("height")
+            if (all(type(n) is int and 1 <= n <= 32768 for n in (width, height))
+                    and width * height <= 150000000):
+                default["output"] = (height, width)
         return {
+            **default,
             "flip_x": bool(item.get("flip_x", False)),
             "flip_y": bool(item.get("flip_y", False)),
         }
@@ -2309,6 +2354,13 @@ class XiaozhuguangImageLoader:
             if transform["flip_x"] or transform["flip_y"]:
                 images[i] = _transform_tensor(images[i], transform)
                 mask = _transform_mask(mask, transform)
+            size = transform.get("output")
+            if size and images[i].shape[1:3] != size:
+                resize = torch.nn.functional.interpolate
+                images[i] = resize(images[i].permute(0, 3, 1, 2), size=size, mode="bicubic",
+                                   align_corners=False, antialias=True).clamp_(0, 1).permute(0, 2, 3, 1)
+                mask = resize(mask.unsqueeze(1), size=size, mode="bilinear",
+                              align_corners=False, antialias=True).squeeze(1)
             masks.append(mask)
 
         if batch_mode:

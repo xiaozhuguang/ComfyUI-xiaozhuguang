@@ -305,6 +305,7 @@ class LoraManagerTests(unittest.TestCase):
         namespace = {"__package__": "nodes", "zipfile": zipfile, "json": json, "os": __import__("os"),
                      "MEDIA_ARCHIVE_LIBRARIES": (), "MEDIA_ARCHIVE_MAX_BYTES": 20 * 1024**3,
                      "MEDIA_CONFIG_MAX_BYTES": 100 * 1024**2,
+                     "LAUNCHER_ARCHIVE_PREFIX": "launcher_appearance/",
                      "_media_library_dir": lambda: str(self.base / "media"),
                      "tempfile": types.SimpleNamespace(TemporaryDirectory=self.staging_directory)}
         exec(compile(tree, str(source), "exec"), namespace)

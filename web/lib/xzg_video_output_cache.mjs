@@ -11,7 +11,9 @@ function withVideoTiming(info) {
     };
 }
 
-export function createVideoOutputCache(storage = globalThis.localStorage) {
+export function createVideoOutputCache(storage = globalThis.localStorage, session) {
+    const pendingKey = "xzg_pending_video_jobs_v1";
+    try { session ??= globalThis.sessionStorage; } catch {}
     const outputs = new Map();
     const jobs = new Map();
     const subscribers = new Map();
@@ -22,6 +24,55 @@ export function createVideoOutputCache(storage = globalThis.localStorage) {
     let eventSequence = 0;
     let queuing = 0;
     let installed = false;
+
+    function persistJobs() {
+        if (!session) return;
+        const pending = [];
+        for (const [id, job] of jobs) {
+            const remaining = [...job.ids].filter(node => !job.completed?.has(node));
+            if (job.owner.startsWith("workflow:") && remaining.length) {
+                pending.push([id, job.owner, remaining]);
+            }
+        }
+        try { session.setItem(pendingKey, JSON.stringify(pending)); } catch {}
+    }
+
+    let queueSnapshot;
+    async function activePrompts(api) {
+        if (!queueSnapshot) {
+            queueSnapshot = api.fetchApi("/queue", {cache: "no-store"}).then(async response => {
+                if (!response.ok) throw new Error(response.status);
+                const {queue_running, queue_pending} = await response.json();
+                return new Set([...queue_running, ...queue_pending].map(item => item[1]));
+            }).finally(() => setTimeout(() => { queueSnapshot = null; }, 2000));
+        }
+        return queueSnapshot;
+    }
+
+    // 刷新后连接可能收不到原连接的 executed，按提交时的任务编号补取结果。
+    async function recover(api, promptId, job) {
+        let misses = 0;
+        while (jobs.get(promptId) === job && job.completed.size < job.ids.size) {
+            try {
+                const response = await api.fetchApi("/history/" + encodeURIComponent(promptId), {cache: "no-store"});
+                if (!response.ok) throw new Error(response.status);
+                const entry = (await response.json())[promptId];
+                if (entry) {
+                    for (const [node, output] of Object.entries(entry.outputs || {})) {
+                        receive({prompt_id: promptId, node, output}, job.order);
+                    }
+                    break;
+                }
+                // 历史写入稍晚于完成通知。连续多次离开队列才放弃已取消的任务。
+                const active = await activePrompts(api);
+                misses = active.has(promptId) ? 0 : misses + 1;
+                if (misses >= 3) break;
+            } catch { /* 服务暂时断开，等待重连 */ }
+            if (job.completed.size < job.ids.size) await new Promise(resolve => setTimeout(resolve, 4000));
+        }
+        jobs.delete(promptId);
+        persistJobs();
+    }
 
     function identity(graph) {
         if (!graph) return "";
@@ -64,6 +115,8 @@ export function createVideoOutputCache(storage = globalThis.localStorage) {
         received.set(outputKey, order);
         const saved = { ...info, type: info.type || "output", subfolder: info.subfolder || "" };
         save(job.owner, outputKey, saved);
+        job.completed.add(nodeId);
+        persistJobs();
         for (const [node, apply] of subscribers) {
             if (identity(node.graph) === job.owner && String(node.id) === nodeId) apply(detail.output);
         }
@@ -118,7 +171,8 @@ export function createVideoOutputCache(storage = globalThis.localStorage) {
                     const result = await original.call(this, index, prompt, ...rest);
                     if (result?.prompt_id != null && owner && ids.size) {
                         const promptId = String(result.prompt_id);
-                        jobs.set(promptId, { owner, ids });
+                        jobs.set(promptId, { owner, ids, completed: new Set() });
+                        persistJobs();
                         for (const item of early.get(promptId) || []) receive(item.detail, item.order);
                         early.delete(promptId);
                     }
@@ -129,7 +183,23 @@ export function createVideoOutputCache(storage = globalThis.localStorage) {
             };
             api.addEventListener("executed", (event) => receive(event.detail));
             for (const type of ["execution_success", "execution_error", "execution_interrupted"]) {
-                api.addEventListener(type, (event) => jobs.delete(String(event.detail?.prompt_id)));
+                api.addEventListener(type, (event) => {
+                    const id = String(event.detail?.prompt_id);
+                    if (jobs.get(id)?.order) return;
+                    if (jobs.delete(id)) persistJobs();
+                });
+            }
+            let pending;
+            try { pending = JSON.parse(session?.getItem(pendingKey) || "[]"); } catch { return; }
+            if (!Array.isArray(pending)) return;
+            for (const item of pending) {
+                if (!Array.isArray(item)) continue;
+                const [id, owner, ids] = item;
+                if (typeof id !== "string" || typeof owner !== "string" ||
+                    !owner.startsWith("workflow:") || !Array.isArray(ids)) continue;
+                const job = {owner, ids: new Set(ids), completed: new Set(), order: ++eventSequence};
+                jobs.set(id, job);
+                void recover(api, id, job);
             }
         },
     };

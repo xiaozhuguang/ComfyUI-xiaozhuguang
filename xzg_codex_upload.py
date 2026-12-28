@@ -19,13 +19,15 @@ from .nodes.xzg_video_save_davinci import _lookup_abs_token
 _upload_lock = asyncio.Lock()
 _media_extensions = {
     "image": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".avif"},
+    "audio": {".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".opus", ".amr", ".ac3",
+              ".aiff", ".au", ".mka", ".mp2", ".ra", ".voc", ".w64", ".aif", ".oga"},
     "video": {".mp4", ".webm", ".mkv", ".mov", ".avi", ".gif", ".flv", ".wmv", ".m4v", ".mpg", ".mpeg", ".ts"},
 }
 
 
 def resolve_media_files(names, kind):
     if not isinstance(kind, str) or kind not in _media_extensions or not isinstance(names, list) or not names:
-        raise ValueError("请选择图片或视频")
+        raise ValueError("请选择图片、视频或音频")
     paths = []
     for name in names:
         if not isinstance(name, str) or not name or "\x00" in name:
@@ -119,7 +121,7 @@ async def _attachments(request, target):
             raise ValueError("请求格式无效")
         groups = data.get("groups", [data])
         if not isinstance(groups, list) or not groups:
-            raise ValueError("请选择图片或视频")
+            raise ValueError("请选择图片、视频或音频")
         paths = {}
         for group in groups:
             if not isinstance(group, dict):
@@ -144,12 +146,13 @@ def _resolve_clipboard_group(group):
     token = group.get("abs_token")
     if not token:
         return resolve_media_files(group.get("filenames"), group.get("kind"))
-    if not isinstance(token, str) or group.get("kind") != "video":
-        raise ValueError("视频文件令牌无效")
+    kind = group.get("kind")
+    if not isinstance(token, str) or kind not in ("video", "audio"):
+        raise ValueError("媒体文件令牌无效")
     saved = _lookup_abs_token(token)
     if not saved:
-        raise ValueError("视频文件令牌已失效，请重新执行保存节点")
+        raise ValueError("媒体文件令牌已失效，请重新执行保存节点")
     path = Path(saved)
-    if path.suffix.lower() not in _media_extensions["video"] or not path.is_file():
-        raise ValueError("保存的视频文件不存在或格式不支持")
+    if path.suffix.lower() not in _media_extensions[kind] or not path.is_file():
+        raise ValueError("保存的媒体文件不存在或格式不支持")
     return [str(path.resolve())]

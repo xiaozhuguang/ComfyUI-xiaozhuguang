@@ -115,6 +115,22 @@ test('selection fit finds the related group and includes selected nodes outside 
     assert.deepEqual(outside.boundingRect, [650, 170, 120, 80]);
 });
 
+test('single selection expands the hovered group to include the selected node', () => {
+    const { app, group, root } = harness();
+    group._activateGroupGraph(root);
+    const parent = group.groups.parent = { ...backup(), nodeIds: [1] };
+    const outside = { id: 3, boundingRect: [650, 170, 120, 80] };
+    root._nodes = [{ id: 1, boundingRect: [60, 60, 140, 80] }, outside];
+    app.canvas.selected_nodes = { 3: outside };
+    group.getGroupAtMouse = () => null;
+    assert.equal(group.getGroupFitTarget().gid, null);
+    group.getGroupAtMouse = () => 'parent';
+    const target = group.getGroupFitTarget();
+    group.fitGroupToNodes(target.gid, target.selectedNodes);
+    assert.deepEqual({ ...parent.bounds }, { x: 40, y: 22, w: 750, h: 248 });
+    assert.deepEqual([...root.extra.xzgGroups.parent.nodeIds], [1, 3]);
+});
+
 test('selection fit can use the hovered group when all selected nodes are outside', () => {
     const { app, group, root } = harness();
     group._activateGroupGraph(root);

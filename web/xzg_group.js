@@ -2969,7 +2969,7 @@ Ctrl+鼠标左键 点击锁图标：一键锁定/解锁所有编组<br>
         const selection = new Set(Object.values(app.canvas?.selected_nodes || {}));
         const selectedNodes = (this._groupGraph()?._nodes || []).filter(node =>
             (selection.has(node) || node.selected) && this._getNodeCenter(node));
-        if (selectedNodes.length < 2) return { gid: hovered, selectedNodes: [] };
+        if (selectedNodes.length < 2) return { gid: hovered, selectedNodes };
 
         let gid = hovered;
         let bestCount = 0;

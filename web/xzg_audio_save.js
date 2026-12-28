@@ -1442,6 +1442,10 @@ app.registerExtension({
             let savedType = "output";   // "output"（保存模式）| "temp"（预览模式）
             let savedSubfolder = "";
             let savedDavinciToken = "";
+            node._xzgClipboardAudioOutput = () => ({
+                filename: savedFilename, type: savedType, subfolder: savedSubfolder,
+                davinci_abs_token: savedDavinciToken,
+            });
 
             const waveformViewer = new XzgAudioWaveformViewer({
                 node,

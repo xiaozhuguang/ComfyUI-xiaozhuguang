@@ -919,9 +919,20 @@ function _ensureStyle() {
 }
 
 /** items: [{ url, name }]，全部从头一起播放、自动循环 */
+function pauseWorkflowVideos(graph, visited = new Set()) {
+    if (!graph || visited.has(graph)) return;
+    visited.add(graph);
+    for (const node of graph._nodes || []) {
+        const player = node._xzgVideoPlayer;
+        if (player?.isPlaying) player.pause();
+        if (node.subgraph) pauseWorkflowVideos(node.subgraph, visited);
+    }
+}
+
 function openSyncPreview(items) {
     if (!isVideoCompareEnabled()) return false;
     if (!Array.isArray(items) || items.length === 0) return false;
+    pauseWorkflowVideos(app.graph);
     _ensureStyle();
     closeSyncPreview();
 

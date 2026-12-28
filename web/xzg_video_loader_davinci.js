@@ -10,6 +10,7 @@ import {
     _applyWidgetStyles,
     _xzgCreateNumberWidget,
     _xzgCreateComboWidget,
+    rememberInputVideo,
 } from "./xzg_video_loader.js";
 import { xzgAddFrameCaptureMenu } from "./xzg_frame_capture.js";
 
@@ -182,6 +183,7 @@ async function _selectImportedVideo(node, filename) {
         try { player.setPreviewLoaded?.(false); } catch (_) {}
         player.load(url);
     }
+    rememberInputVideo(filename);
     node.setDirtyCanvas?.(true, true);
     return true;
 }
@@ -684,7 +686,6 @@ app.registerExtension({
                     const mw = this.widgets?.find((w) => w.name === "内存模式");
                     return (mw?.value || "标准") === "低内存";
                 }, { fastcut: true });
-                bindMultiVideoQueue(this);
                 // 化神级：最小宽度与默认宽度均为 500（基础加载器默认 300）
                 this.minWidth = 360;
                 this.setSize([360, Math.max(this.size?.[1] || 360, 360)]);
@@ -727,6 +728,12 @@ app.registerExtension({
             const origOnConfigure = nodeType.prototype.onConfigure;
             nodeType.prototype.onConfigure = function (data) {
                 const r = origOnConfigure?.apply(this, arguments);
+                // 仅恢复已启用队列或已保存队列条目的旧节点。
+                const props = this.properties;
+                if (!this._xzgRenderVideoQueue && (props?.xzgMultiVideo || props?.xzgVideoQueue?.length)) {
+                    bindMultiVideoQueue(this);
+                    _applyWidgetStyles(this);
+                }
                 _layoutPreviewActions(this);
                 try {
                     requestAnimationFrame(() => _restoreVideoLoaderDavinciTarget(this));
